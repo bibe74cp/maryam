@@ -77,9 +77,29 @@ Because the specs are the source of truth, the repository documents what Maryam 
 
 A more detailed roadmap will follow once the architecture is settled.
 
+## Repository layout
+
+| Path | What it holds |
+| --- | --- |
+| `core/maryam-db/` | The **Maryam database** (SQL database project): all configuration and metadata, in the `cfg` schema (clients, servers, connections, environments, databases) and the `meta` schema (sources, tables, columns, where each table lands). Deployed once. |
+| `core/warehouse-core/` | The **warehouse core** (SQL database project): the warehouse identity and the logging objects. The same dacpac is deployed into every client warehouse. |
+| `tests/` | tSQLt tests for both projects and `Invoke-DbTests.ps1`, which builds, deploys to a disposable SQL Server and runs them. |
+| `docs/` | How to use what exists: [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md) and [warehouse core logging](docs/core-logging.md). |
+| `openspec/` | The specifications and the changes that drive development. |
+
+Maryam only **records metadata** about each client's servers and databases. Each client's databases are deployed on a server of their own, and each has a common Landing database (a shared copy of production data) plus a `Landing` schema in every environment's warehouse.
+
 ## Getting started
 
-Not available yet. Installation and usage instructions will be added as the first components land.
+Requirements: the .NET SDK, `sqlpackage`, `sqlcmd`, PowerShell 7 and SQL Server LocalDB (or another disposable SQL Server instance).
+
+Build both SQL projects and run all the tests:
+
+```powershell
+./tests/Invoke-DbTests.ps1
+```
+
+The script uses a dedicated LocalDB instance named `MaryamTests`, because the test framework needs instance-level settings that must not touch a real server. Use `-Target maryam-db` or `-Target warehouse-core` to run one project, and `-Server` to use another instance. Deploying to client servers is not part of this version.
 
 ## Contributing
 
