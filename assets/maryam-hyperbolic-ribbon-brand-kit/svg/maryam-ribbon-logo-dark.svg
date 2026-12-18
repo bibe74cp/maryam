@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 140" width="480" height="140">
+  <rect width="480" height="140" rx="16" fill="#0F1B33"/>
+  <g transform="translate(76,74) scale(0.84)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M -38,24 C -36,-22 -24,-34 -14,-18 L 16,24" stroke="#3B82F6" stroke-width="10"/>
+    <path d="M 38,24 C 36,-22 24,-34 14,-18 L -16,24" stroke="#3B82F6" stroke-width="10" opacity="0.88"/>
+    <path d="M -32,-6 C -16,22 16,22 32,-6" stroke="#38BDF8" stroke-width="9"/>
+    <circle cx="0" cy="-24" r="3" fill="#FFFFFF" opacity="0.0"/>
+  </g>
+  <text x="145" y="88" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="54" font-weight="600" letter-spacing="-1.2" fill="#F8FAFC">Maryam</text>
+</svg>
