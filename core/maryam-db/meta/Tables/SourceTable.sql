@@ -16,7 +16,8 @@ CREATE TABLE [meta].[SourceTable]
     CONSTRAINT [PK_SourceTable] PRIMARY KEY CLUSTERED ([SourceTableId]),
     CONSTRAINT [FK_SourceTable_Source] FOREIGN KEY ([SourceId]) REFERENCES [meta].[Source] ([SourceId]),
     CONSTRAINT [UQ_SourceTable_Source_Schema_Table] UNIQUE ([SourceId], [SchemaName], [TableName]),
-    CONSTRAINT [CK_SourceTable_LandingScope] CHECK ([LandingScope] IN ('COMMON', 'ENVIRONMENT')),
+    -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
+    CONSTRAINT [CK_SourceTable_LandingScope] CHECK ([LandingScope] = 'ENVIRONMENT' OR [LandingScope] = 'COMMON'),
     CONSTRAINT [CK_SourceTable_SchemaName_NotBlank] CHECK (LEN(LTRIM(RTRIM([SchemaName]))) > 0),
     CONSTRAINT [CK_SourceTable_TableName_NotBlank] CHECK (LEN(LTRIM(RTRIM([TableName]))) > 0)
 )

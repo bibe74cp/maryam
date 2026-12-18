@@ -83,13 +83,27 @@ A more detailed roadmap will follow once the architecture is settled.
 | --- | --- |
 | `core/maryam-db/` | The **Maryam database** (SQL database project): all configuration and metadata, in the `cfg` schema (clients, servers, connections, environments, databases) and the `meta` schema (sources, tables, columns, where each table lands). Deployed once. |
 | `core/warehouse-core/` | The **warehouse core** (SQL database project): the warehouse identity and the logging objects. The same dacpac is deployed into every client warehouse. |
-| `tests/` | tSQLt tests for both projects and `Invoke-DbTests.ps1`, which builds, deploys to a disposable SQL Server and runs them. |
-| `docs/` | How to use what exists: [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md) and [warehouse core logging](docs/core-logging.md). |
+| `docker-compose.yml`, `docker/`, `.env.example` | The Maryam database as a SQL Server 2025 container, with its deployment job and a disposable SQL Server for the tests. Settings go in `.env`, copied from `.env.example`. |
+| `tests/` | tSQLt tests for both projects, `Invoke-DbTests.ps1`, which builds, deploys to a disposable SQL Server and runs them, and `Test-DockerDatabase.ps1`, which checks the container setup. |
+| `docs/` | How to use what exists: [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md) and [warehouse core logging](docs/core-logging.md) and [running the database in Docker](docs/running-locally.md). |
 | `openspec/` | The specifications and the changes that drive development. |
 
 Maryam only **records metadata** about each client's servers and databases. Each client's databases are deployed on a server of their own, and each has a common Landing database (a shared copy of production data) plus a `Landing` schema in every environment's warehouse.
 
 ## Getting started
+
+### With Docker
+
+Requirements: Docker with Compose. Copy `.env.example` to `.env`, set the SQL Server password and accept the SQL Server licence there, then:
+
+```powershell
+docker-compose up -d              # SQL Server 2025 with the Maryam database deployed, on 127.0.0.1:1433
+docker-compose run --rm tests     # the whole tSQLt suite, on a disposable SQL Server
+```
+
+See [running the database in Docker](docs/running-locally.md) for the settings, how data is kept, and troubleshooting.
+
+### With LocalDB (Windows)
 
 Requirements: the .NET SDK, `sqlpackage`, `sqlcmd`, PowerShell 7 and SQL Server LocalDB (or another disposable SQL Server instance).
 

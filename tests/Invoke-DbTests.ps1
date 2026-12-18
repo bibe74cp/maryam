@@ -16,6 +16,14 @@
 .PARAMETER Server
     SQL Server to use instead of the LocalDB instance, for example "localhost" or "np:\\.\pipe\...".
 
+.PARAMETER SqlUser
+    Use SQL authentication with this login (with -Server) instead of Windows authentication. The password is given
+    with -SqlPassword or, when that is left out, taken from the MSSQL_SA_PASSWORD environment variable. The Docker
+    test container uses this to run the same suite.
+
+.PARAMETER SqlPassword
+    Password for -SqlUser.
+
 .PARAMETER Keep
     Do not drop the test databases at the end, to inspect them.
 
@@ -30,6 +38,8 @@ param(
     [ValidateSet('maryam-db', 'warehouse-core', 'all')]
     [string] $Target = 'all',
     [string] $Server,
+    [string] $SqlUser,
+    [string] $SqlPassword,
     [string] $LocalDbInstance = 'MaryamTests',
     [switch] $Keep,
     [switch] $SkipBuild
@@ -65,16 +75,34 @@ function Resolve-Server {
     return $pipe
 }
 
+# Authentication arguments for sqlcmd: Windows authentication unless -SqlUser is given.
+function Get-SqlcmdAuthArguments {
+    if ($SqlUser) { return @('-U', $SqlUser, '-P', $script:sqlPassword) }
+    return @('-E')
+}
+
+# Arguments for "sqlpackage /Action:Publish" to a database that is created when missing.
+function Get-PublishArguments([string] $DacpacPath, [string] $Database) {
+    $arguments = @('/Action:Publish', "/SourceFile:$DacpacPath", '/p:CreateNewDatabase=True', '/Quiet:True')
+    if ($SqlUser) {
+        # Separate parameters instead of a connection string, so a password with special characters needs no quoting.
+        return $arguments + @("/TargetServerName:$script:serverName", "/TargetDatabaseName:$Database", "/TargetUser:$SqlUser", "/TargetPassword:$script:sqlPassword", '/TargetTrustServerCertificate:True')
+    }
+    $connection = "Server=$script:serverName;Database=$Database;Integrated Security=true;TrustServerCertificate=true"
+    return $arguments + @("/TargetConnectionString:$connection")
+}
+
 function Invoke-Sql {
     param([string] $Database = 'master', [string] $Query, [string] $File)
-    $arguments = @('-S', $script:serverName, '-E', '-C', '-b', '-d', $Database)
+    $arguments = @('-S', $script:serverName) + (Get-SqlcmdAuthArguments) + @('-C', '-b', '-I', '-d', $Database)
     if ($File) { $arguments += @('-i', $File) } else { $arguments += @('-Q', $Query) }
     Invoke-Native sqlcmd $arguments
 }
 
 # Lists the objects of the warehouse core (schemas core and log) of a database, one fact per line.
 function Get-CoreFingerprint([string] $Database) {
-    $output = & sqlcmd -S $script:serverName -E -C -b -d $Database -h -1 -W -i (Join-Path $PSScriptRoot 'support/Fingerprint.sql')
+    $authentication = @(Get-SqlcmdAuthArguments)
+    $output = & sqlcmd -S $script:serverName @authentication -C -b -I -d $Database -h -1 -W -i (Join-Path $PSScriptRoot 'support/Fingerprint.sql')
     if ($LASTEXITCODE -ne 0) { throw "sqlcmd failed with exit code $LASTEXITCODE." }
     return @($output | Where-Object { $_ })
 }
@@ -86,8 +114,7 @@ function Test-WarehouseCoreParity([string] $DacpacPath) {
     try {
         foreach ($database in $databases.Keys) {
             Invoke-Sql -Query "IF DB_ID(N'$database') IS NOT NULL BEGIN ALTER DATABASE [$database] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$database]; END"
-            $connection = "Server=$script:serverName;Database=$database;Integrated Security=true;TrustServerCertificate=true"
-            Invoke-Native sqlpackage @('/Action:Publish', "/SourceFile:$DacpacPath", "/TargetConnectionString:$connection", '/p:CreateNewDatabase=True', '/Quiet:True')
+            Invoke-Native sqlpackage (Get-PublishArguments -DacpacPath $DacpacPath -Database $database)
             $client, $environment = $databases[$database]
             Invoke-Sql -Database $database -Query "EXEC core.SetWarehouseIdentity @ClientCode = '$client', @EnvironmentCode = '$environment';"
         }
@@ -115,6 +142,12 @@ Assert-Tool 'dotnet'
 Assert-Tool 'sqlcmd'
 Assert-Tool 'sqlpackage'
 
+if ($SqlUser) {
+    if (-not $Server) { throw '-SqlUser needs -Server: SQL authentication is not available on the LocalDB instance.' }
+    $script:sqlPassword = if ($SqlPassword) { $SqlPassword } else { $env:MSSQL_SA_PASSWORD }
+    if (-not $script:sqlPassword) { throw '-SqlUser needs a password: give -SqlPassword or set MSSQL_SA_PASSWORD.' }
+}
+
 $script:serverName = Resolve-Server
 Write-Host "Using SQL Server: $script:serverName"
 
@@ -139,8 +172,7 @@ foreach ($name in $selected) {
     try {
         Invoke-Sql -Query "IF DB_ID(N'$database') IS NOT NULL BEGIN ALTER DATABASE [$database] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$database]; END"
 
-        $connection = "Server=$script:serverName;Database=$database;Integrated Security=true;TrustServerCertificate=true"
-        Invoke-Native sqlpackage @('/Action:Publish', "/SourceFile:$($dacpac.FullName)", "/TargetConnectionString:$connection", '/p:CreateNewDatabase=True', '/Quiet:True')
+        Invoke-Native sqlpackage (Get-PublishArguments -DacpacPath $dacpac.FullName -Database $database)
 
         Invoke-Sql -Database $database -File (Join-Path $PSScriptRoot 'tsqlt/tSQLt.class.sql')
 

@@ -1,0 +1,95 @@
+# The Maryam database as containers. Copy .env.example to .env and fill it in first, then:
+#   docker-compose up -d                      start SQL Server and deploy the Maryam database
+#   docker-compose run --rm tests             run the tSQLt tests on a disposable SQL Server
+# See docs/running-locally.md.
+name: maryam
+
+# Settings shared by the two SQL Server containers (development and test).
+x-sqlserver: &sqlserver
+  image: mcr.microsoft.com/mssql/server:2025-latest
+  platform: linux/amd64
+  environment:
+    ACCEPT_EULA: ${ACCEPT_EULA:?Set ACCEPT_EULA=Y in .env after reading the SQL Server licence (see .env.example)}
+    MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
+    MSSQL_PID: Developer
+  # The SQL Server 2025 image starts whatever ACCEPT_EULA holds, so the acceptance is checked here: nothing
+  # accepts the licence for you, and an answer other than Y or YES stops the container before SQL Server starts.
+  entrypoint:
+    - /bin/bash
+    - -c
+    - |
+      case "$${ACCEPT_EULA^^}" in
+        Y|YES) ;;
+        *) echo "ACCEPT_EULA must be Y: read the SQL Server licence and accept it in .env" >&2; exit 1 ;;
+      esac
+      exec /opt/mssql/bin/launch_sqlservr.sh /opt/mssql/bin/sqlservr
+  healthcheck:
+    # Healthy means the server accepts a login, not just that the process is running.
+    test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SELECT 1\" -o /dev/null"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 20s
+
+# Settings shared by the one-shot jobs: the tools image, the repository mounted read-only and a NuGet cache.
+x-tools: &tools
+  image: maryam-tools
+  platform: linux/amd64
+  build:
+    context: ./docker/tools
+    args:
+      ACCEPT_EULA: ${ACCEPT_EULA:?Set ACCEPT_EULA=Y in .env after reading the SQL Server licence (see .env.example)}
+  restart: "no"
+  volumes:
+    - .:/src:ro
+    - maryam-nuget:/nuget
+
+services:
+  # The development database. Data lives in the maryam-sqldata volume and survives "down"; "down -v" deletes it.
+  sqlserver:
+    <<: *sqlserver
+    ports:
+      # Loopback only: the database is not reachable from the network.
+      - "127.0.0.1:${MSSQL_PORT:-1433}:1433"
+    volumes:
+      - maryam-sqldata:/var/opt/mssql
+
+  # One-shot: builds core/maryam-db from this repository and publishes it to the development database.
+  # Incremental, keeps existing data, and fails (non-zero exit, cause in the log) when a change would lose data.
+  # Check it with "docker-compose ps -a" and "docker-compose logs deploy"; run it again with "docker-compose run --rm deploy".
+  deploy:
+    <<: *tools
+    command: ["deploy.sh"]
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SERVER: sqlserver
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
+      MSSQL_DATABASE: ${MSSQL_DATABASE:-Maryam}
+
+  # A second SQL Server only for the tests (profile "test": "up -d" never starts it). It has no published port and
+  # no volume, so the tests cannot touch the development database, and its data goes away with the container.
+  sqlserver-test:
+    <<: *sqlserver
+    profiles: ["test"]
+
+  # One-shot: builds both SQL projects and runs the whole tSQLt suite on sqlserver-test, with the same script
+  # as the LocalDB run (tests/Invoke-DbTests.ps1). Exits non-zero when any test fails.
+  # Run it with "docker-compose run --rm tests"; stop the test server afterwards with "docker-compose --profile test down".
+  tests:
+    <<: *tools
+    profiles: ["test"]
+    command: ["run-tests.sh"]
+    depends_on:
+      sqlserver-test:
+        condition: service_healthy
+    environment:
+      MSSQL_SERVER: sqlserver-test
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
+      # Optional: maryam-db, warehouse-core or all (the default).
+      TEST_TARGET: ${TEST_TARGET:-all}
+
+volumes:
+  maryam-sqldata:
+  maryam-nuget:

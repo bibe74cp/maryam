@@ -6,5 +6,6 @@ CREATE TABLE [cfg].[Environment]
     [SortOrder]       TINYINT        NOT NULL,
     CONSTRAINT [PK_Environment] PRIMARY KEY CLUSTERED ([EnvironmentCode]),
     CONSTRAINT [UQ_Environment_SortOrder] UNIQUE ([SortOrder]),
-    CONSTRAINT [CK_Environment_EnvironmentCode] CHECK ([EnvironmentCode] COLLATE Latin1_General_BIN2 IN ('DEV', 'QA', 'PROD'))
+    -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
+    CONSTRAINT [CK_Environment_EnvironmentCode] CHECK ([EnvironmentCode] = 'PROD' OR [EnvironmentCode] = 'QA' OR [EnvironmentCode] = 'DEV')
 );

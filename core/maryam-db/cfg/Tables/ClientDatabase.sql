@@ -13,7 +13,8 @@ CREATE TABLE [cfg].[ClientDatabase]
     CONSTRAINT [FK_ClientDatabase_Environment] FOREIGN KEY ([EnvironmentCode]) REFERENCES [cfg].[Environment] ([EnvironmentCode]),
     -- A client has one server, so a name is unique per server.
     CONSTRAINT [UQ_ClientDatabase_Client_DatabaseName] UNIQUE ([ClientId], [DatabaseName]),
-    CONSTRAINT [CK_ClientDatabase_DatabaseRole] CHECK ([DatabaseRole] IN ('WAREHOUSE', 'COMMON_LANDING')),
+    -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
+    CONSTRAINT [CK_ClientDatabase_DatabaseRole] CHECK ([DatabaseRole] = 'COMMON_LANDING' OR [DatabaseRole] = 'WAREHOUSE'),
     CONSTRAINT [CK_ClientDatabase_Role_Environment] CHECK (
         ([DatabaseRole] = 'WAREHOUSE' AND [EnvironmentCode] IS NOT NULL)
         OR ([DatabaseRole] = 'COMMON_LANDING' AND [EnvironmentCode] IS NULL)),

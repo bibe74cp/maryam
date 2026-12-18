@@ -17,7 +17,8 @@ CREATE TABLE [meta].[Source]
     CONSTRAINT [FK_Source_Connection] FOREIGN KEY ([ConnectionId], [ClientId]) REFERENCES [cfg].[Connection] ([ConnectionId], [ClientId]),
     CONSTRAINT [UQ_Source_Client_SourceName] UNIQUE ([ClientId], [SourceName]),
     CONSTRAINT [UQ_Source_Source_Client] UNIQUE ([SourceId], [ClientId]),
-    CONSTRAINT [CK_Source_SourceType] CHECK ([SourceType] IN ('SQL Server', 'PostgreSQL', 'MongoDB', 'Azure', 'Salesforce')),
+    -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
+    CONSTRAINT [CK_Source_SourceType] CHECK ([SourceType] = 'Salesforce' OR [SourceType] = 'Azure' OR [SourceType] = 'MongoDB' OR [SourceType] = 'PostgreSQL' OR [SourceType] = 'SQL Server'),
     CONSTRAINT [CK_Source_SourceName_NotBlank] CHECK (LEN(LTRIM(RTRIM([SourceName]))) > 0)
 )
 WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [meta].[SourceHistory]));

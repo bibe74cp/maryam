@@ -2,3 +2,6 @@ bin/
 obj/
 *.dacpac
 .vs/
+
+# Local settings with the SQL Server password (copy .env.example to .env)
+.env

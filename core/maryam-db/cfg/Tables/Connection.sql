@@ -14,15 +14,17 @@ CREATE TABLE [cfg].[Connection]
     CONSTRAINT [UQ_Connection_Client_ConnectionName] UNIQUE ([ClientId], [ConnectionName]),
     -- Lets a source reference its connection together with its client, so it cannot use another client's connection.
     CONSTRAINT [UQ_Connection_Connection_Client] UNIQUE ([ConnectionId], [ClientId]),
-    CONSTRAINT [CK_Connection_AuthenticationMethod] CHECK ([AuthenticationMethod] IN ('Integrated', 'ManagedIdentity', 'Secret')),
+    -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
+    CONSTRAINT [CK_Connection_AuthenticationMethod] CHECK ([AuthenticationMethod] = 'Secret' OR [AuthenticationMethod] = 'ManagedIdentity' OR [AuthenticationMethod] = 'Integrated'),
     -- A credential reference is required exactly when the authentication needs a secret.
     CONSTRAINT [CK_Connection_CredentialRef_Presence] CHECK (
         ([AuthenticationMethod] = 'Secret' AND [CredentialRef] IS NOT NULL)
         OR ([AuthenticationMethod] <> 'Secret' AND [CredentialRef] IS NULL)),
     -- A reference looks like scheme://path and holds no spaces, so a password cannot be typed in its place.
+    -- Written the way SQL Server stores it (no ranges, no parentheses), or sqlpackage recreates it on every publish.
     CONSTRAINT [CK_Connection_CredentialRef_Format] CHECK (
         [CredentialRef] IS NULL
-        OR ([CredentialRef] COLLATE Latin1_General_BIN2 LIKE '[a-z]%://_%'
-            AND [CredentialRef] COLLATE Latin1_General_BIN2 NOT LIKE '%[^A-Za-z0-9+._:/@#~%-]%')),
+        OR [CredentialRef] LIKE '[abcdefghijklmnopqrstuvwxyz]%://_%'
+            AND NOT [CredentialRef] LIKE '%[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+._:/@#~%-]%'),
     CONSTRAINT [CK_Connection_ServerName_NotBlank] CHECK (LEN(LTRIM(RTRIM([ServerName]))) > 0)
 );

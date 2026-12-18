@@ -5,9 +5,11 @@ CREATE TABLE [cfg].[Client]
     [DisplayName] NVARCHAR (100) NOT NULL,
     CONSTRAINT [PK_Client] PRIMARY KEY CLUSTERED ([ClientId]),
     CONSTRAINT [UQ_Client_ClientCode] UNIQUE ([ClientCode]),
-    -- Usable unquoted in SQL Server object names. The binary collation makes the ranges plain code-point ranges.
+    -- Usable unquoted in SQL Server object names. Characters are listed rather than given as ranges, because with
+    -- a non-binary collation a range such as A-Z also matches accented letters. It is also written the way SQL Server
+    -- stores it (NOT before the column), or sqlpackage recreates the constraint on every publish.
     CONSTRAINT [CK_Client_ClientCode_Format] CHECK (
-        [ClientCode] COLLATE Latin1_General_BIN2 LIKE '[A-Za-z_]%'
-        AND [ClientCode] COLLATE Latin1_General_BIN2 NOT LIKE '%[^A-Za-z0-9_]%'),
+        [ClientCode] LIKE '[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]%'
+        AND NOT [ClientCode] LIKE '%[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]%'),
     CONSTRAINT [CK_Client_DisplayName_NotBlank] CHECK (LEN(LTRIM(RTRIM([DisplayName]))) > 0)
 );
