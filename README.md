@@ -50,6 +50,23 @@ The exact shape of each area (CLI, libraries, templates, project scaffolding, or
 
 Maryam is developed **mostly with AI assistance**, guided by the author's long experience in data engineering. The human role is to set direction, define the standards and review the result. Contributions and generated code are held to the same bar: they must be understandable, tested and consistent with the principles above.
 
+### Spec-driven development with OpenSpec
+
+The project follows a **spec-driven workflow** using [OpenSpec](https://github.com/Fission-AI/OpenSpec). Changes start as written proposals and specs, and the AI implements them only after they have been reviewed and agreed.
+
+- `openspec/specs/` holds the current specifications: what the system does today.
+- `openspec/changes/` holds proposed changes, each with its proposal, design notes, spec deltas and task list. Completed changes are archived once merged into the specs.
+- `openspec/config.yaml` holds the project context and rules that guide every proposal.
+
+A typical change goes through these steps:
+
+1. Propose it with `/opsx:propose "your idea"` in Claude Code.
+2. Review and refine the generated proposal, specs and tasks.
+3. Implement the tasks.
+4. Archive the change, so the specs reflect the new behaviour.
+
+Because the specs are the source of truth, the repository documents what Maryam does and why, in a form that humans and AI assistants can both work from.
+
 ## Roadmap
 
 | Milestone | Target |
