@@ -68,6 +68,60 @@ services:
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
       MSSQL_DATABASE: ${MSSQL_DATABASE:-Maryam}
 
+  # The Node.js backend (web/backend) in development mode: the source is mounted from the repository and the packages
+  # live in a named volume, installed on the first start and again whenever package-lock.json changes. It starts once
+  # the database is healthy and has been deployed, so "up -d" now returns after the deployment has finished.
+  # The container port is fixed; only the host port can be changed (BACKEND_PORT).
+  backend:
+    build: ./web/backend
+    image: maryam-backend
+    restart: "no"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      deploy:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: sqlserver
+      DB_USER: sa
+      DB_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
+      DB_NAME: ${MSSQL_DATABASE:-Maryam}
+    ports:
+      # Loopback only: the backend is not reachable from the network.
+      - "127.0.0.1:${BACKEND_PORT:-3000}:3000"
+    volumes:
+      - ./web/backend:/app
+      - maryam-backend-node-modules:/app/node_modules
+    healthcheck:
+      # Healthy means /health answers with success: the service is up and the database answers.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      # The first start installs the packages, which takes a few minutes.
+      start_period: 240s
+
+  # The Astro frontend (web/frontend) in development mode, set up like the backend: source mounted, packages in a
+  # named volume. It starts once the backend is healthy and calls it by name on the Compose network, so the
+  # published backend port does not matter to it. The container port is fixed; only the host port can be changed.
+  frontend:
+    build: ./web/frontend
+    image: maryam-frontend
+    restart: "no"
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:3000
+      # File-change events do not always cross a Docker Desktop bind mount, so the dev server polls.
+      WATCH_POLLING: "true"
+    ports:
+      # Loopback only: the frontend is not reachable from the network.
+      - "127.0.0.1:${FRONTEND_PORT:-4321}:4321"
+    volumes:
+      - ./web/frontend:/app
+      - maryam-frontend-node-modules:/app/node_modules
+
   # A second SQL Server only for the tests (profile "test": "up -d" never starts it). It has no published port and
   # no volume, so the tests cannot touch the development database, and its data goes away with the container.
   sqlserver-test:
@@ -93,3 +147,5 @@ services:
 volumes:
   maryam-sqldata:
   maryam-nuget:
+  maryam-backend-node-modules:
+  maryam-frontend-node-modules:

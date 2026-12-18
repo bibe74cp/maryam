@@ -30,7 +30,7 @@ If the password or the licence answer is missing, `docker-compose up -d` stops w
 docker-compose up -d
 ```
 
-This starts SQL Server and then a one-shot `deploy` job that builds `core/maryam-db` from this repository and publishes it. To start only the database, name the services: `docker-compose up -d sqlserver deploy`. `up -d` returns when the containers have started; any service that depends on `deploy` completing successfully makes it wait until the deployment has finished. Check on it with:
+This starts SQL Server and then a one-shot `deploy` job that builds `core/maryam-db` from this repository and publishes it. To start only the database, name the services: `docker-compose up -d sqlserver deploy`. The web backend and frontend start with the rest of the stack: see [the web application](web-application.md). `up -d` returns when the containers have started; any service that depends on `deploy` completing successfully makes it wait until the deployment has finished. Check on it with:
 
 ```powershell
 docker-compose ps -a            # sqlserver should be "running (healthy)", deploy "exited (0)"

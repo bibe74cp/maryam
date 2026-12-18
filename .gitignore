@@ -5,3 +5,8 @@ obj/
 
 # Local settings with the SQL Server password (copy .env.example to .env)
 .env
+
+# Web application (web/): installed packages and build output
+node_modules/
+.astro/
+dist/
