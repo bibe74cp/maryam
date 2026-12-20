@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .bg{fill:#4B3FD6}.fg{stroke:#FFF}.dot{fill:#E58AA8}
+    @media(prefers-color-scheme:dark){.bg{fill:#17161C}.fg{stroke:#8B7FFF}.dot{fill:#F2A6BE}}
+  </style>
+  <rect class="bg" width="32" height="32" rx="7"/>
+  <path class="fg" d="M7 25 V9 Q11.5 22 16 22 Q20.5 22 25 9 V25" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle class="dot" cx="25" cy="8" r="2.3"/>
+</svg>
