@@ -83,7 +83,7 @@ A more detailed roadmap will follow once the architecture is settled.
 | --- | --- |
 | `core/maryam-db/` | The **Maryam database** (SQL database project): all configuration and metadata, in the `cfg` schema (clients, servers, connections, environments, databases) and the `meta` schema (sources, tables, columns, where each table lands). Deployed once. |
 | `core/warehouse-core/` | The **warehouse core** (SQL database project): the warehouse identity and the logging objects. The same dacpac is deployed into every client warehouse. |
-| `web/backend/`, `web/frontend/` | The **web application**: a Node.js backend and an Astro frontend styled with Tailwind CSS, each in its own container. Only a skeleton for now: the home page shows whether the backend and the database are up. |
+| `web/backend/`, `web/frontend/` | The **web application**: a Node.js backend and an Astro frontend styled with Tailwind CSS, each in its own container. The backend has a health endpoint, sign-in with sessions and a user management script; the frontend has a login page and requires signing in before any other page, and the home page shows whether the backend and the database are up. |
 | `docker-compose.yml`, `docker/`, `.env.example` | The Maryam database as a SQL Server 2025 container, with its deployment job and a disposable SQL Server for the tests, plus the web backend and frontend. Settings go in `.env`, copied from `.env.example`. |
 | `tests/` | tSQLt tests for both projects, `Invoke-DbTests.ps1`, which builds, deploys to a disposable SQL Server and runs them, and `Test-DockerDatabase.ps1` and `Test-WebApplication.ps1`, which check the container setup. |
 | `docs/` | How to use what exists: [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md) and [warehouse core logging](docs/core-logging.md) [running the database in Docker](docs/running-locally.md) and [the web application](docs/web-application.md). |
@@ -103,6 +103,14 @@ docker-compose run --rm tests     # the whole tSQLt suite, on a disposable SQL S
 ```
 
 See [running the database in Docker](docs/running-locally.md) for the settings, how data is kept, and troubleshooting, and [the web application](docs/web-application.md) for the backend and frontend. To start only the database: `docker-compose up -d sqlserver deploy`.
+
+The web application requires a session for every page and backend route except the login page and `/health`. Create an account with:
+
+```powershell
+docker-compose exec backend npm run user -- create alice
+```
+
+It asks for the password twice without echoing it; see [the web application](docs/web-application.md#managing-accounts-from-the-command-line) for the other commands (`passwd`, `enable`, `disable`) and the piped form used by scripts.
 
 ### With LocalDB (Windows)
 

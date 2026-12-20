@@ -1,0 +1,113 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import FormError from '../../components/FormError.astro';
+import SelectField from '../../components/SelectField.astro';
+import TextField from '../../components/TextField.astro';
+import { isUnauthorized } from '../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
+import type { Client, ServerRecord } from '../../lib/configuration.ts';
+import { connectionFormFromRequest, connectionInput, emptyConnectionForm, withoutCredentialRef } from '../../lib/crud-forms.ts';
+import { loginLocation } from '../../lib/next-path.ts';
+import { authenticationMethodOptions, clientOptions, serverSuggestions } from '../../lib/options.ts';
+import { connectionPaths } from '../../lib/records.ts';
+
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let values = emptyConnectionForm();
+let error: string | undefined;
+
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  values = connectionFormFromRequest(form);
+  const result = await client.createConnection(connectionInput(values));
+  if (result.ok) return Astro.redirect(connectionPaths.detail(result.value.connectionId), 303);
+  if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  error = result.error.message;
+  values = withoutCredentialRef(values);
+}
+
+// The selectors and server suggestions are filled from stored records, also when a submission is shown again.
+let clients: Client[] = [];
+const clientList = await client.listClients();
+if (clientList.ok) clients = clientList.value;
+else if (isUnauthorized(clientList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+else error ??= clientList.error.message;
+
+let servers: ServerRecord[] = [];
+const serverList = await client.listServers();
+if (serverList.ok) servers = serverList.value;
+else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+else error ??= serverList.error.message;
+---
+
+<AppLayout title="New connection · Maryam">
+  <h1 class="text-2xl font-semibold tracking-tight">New connection</h1>
+  <p class="mt-2 text-sm text-slate-600">
+    A connection names a server for a client and, optionally, one of its recorded databases.
+  </p>
+
+  <FormError message={error} />
+
+  {
+    clients.length === 0 ? (
+      <p class="mt-6 text-slate-600">
+        There are no clients to record a connection for yet.{' '}
+        <a href="/clients/new" class="font-medium text-slate-900 underline underline-offset-2">
+          Create a client first
+        </a>
+        .
+      </p>
+    ) : (
+      <form method="post" action="/connections/new" class="mt-6 space-y-4">
+        <SelectField
+          name="clientCode"
+          label="Client"
+          value={values.clientCode}
+          options={clientOptions(clients)}
+          required
+          blankLabel="Choose a client"
+          autofocus
+        />
+        <TextField name="connectionName" label="Connection name" value={values.connectionName} required />
+        <TextField
+          name="serverName"
+          label="Server name"
+          value={values.serverName}
+          required
+          suggestions={serverSuggestions(servers)}
+          hint="Type a server name or pick one recorded for a client."
+        />
+        <TextField
+          name="databaseName"
+          label="Database name"
+          value={values.databaseName}
+          hint="Optional. Leave empty to connect to the server without naming a database."
+        />
+        <SelectField
+          name="authenticationMethod"
+          label="Authentication method"
+          value={values.authenticationMethod}
+          options={authenticationMethodOptions()}
+          required
+        />
+        <TextField
+          name="credentialRef"
+          label="Credential reference"
+          value={values.credentialRef}
+          hint="Only for Secret authentication: a reference such as keyvault://vault-name/secret-name. Never enter the secret itself."
+        />
+        <div class="flex flex-wrap items-center gap-3 pt-2">
+          <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+            Create connection
+          </button>
+          <a
+            href={connectionPaths.list}
+            class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            Cancel
+          </a>
+        </div>
+      </form>
+    )
+  }
+</AppLayout>

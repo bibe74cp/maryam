@@ -1,0 +1,61 @@
+---
+import Layout from './Layout.astro';
+import type { SignedInUser } from '../lib/user.ts';
+
+interface Props {
+  title: string;
+  wide?: boolean;
+  user?: SignedInUser;
+}
+
+const { title, wide = false } = Astro.props;
+const user = Astro.props.user ?? Astro.locals.user;
+
+const links = [
+  { href: '/', label: 'Home' },
+  { href: '/clients', label: 'Clients' },
+  { href: '/client-databases', label: 'Client databases' },
+  { href: '/connections', label: 'Connections' },
+  { href: '/environments', label: 'Environments' },
+  { href: '/servers', label: 'Servers' },
+];
+
+const current = Astro.url.pathname;
+const isActive = (href: string) => (href === '/' ? current === '/' : current === href || current.startsWith(`${href}/`));
+---
+
+<Layout title={title} wide={wide}>
+  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+    <a href="/" class="text-lg font-semibold tracking-tight text-slate-900">Maryam</a>
+    <div class="flex items-center gap-4 text-sm">
+      {user && <span class="text-slate-600" data-current-user>{user.username}</span>}
+      <form method="post" action="/logout">
+        <button
+          type="submit"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+        >
+          Sign out
+        </button>
+      </form>
+    </div>
+  </header>
+  <nav aria-label="Main" class="mt-4 flex flex-wrap gap-x-2 gap-y-2 text-sm">
+    {
+      links.map(({ href, label }) => (
+        <a
+          href={href}
+          class:list={[
+            'rounded-lg px-3 py-1.5 font-medium',
+            isActive(href) ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-200',
+          ]}
+          aria-current={isActive(href) ? 'page' : undefined}
+        >
+          {label}
+        </a>
+      ))
+    }
+  </nav>
+  <div class="mt-8">
+    <slot />
+  </div>
+</Layout>

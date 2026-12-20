@@ -1,0 +1,72 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import ConfirmDeleteForm from '../../../components/ConfirmDeleteForm.astro';
+import DetailRow from '../../../components/DetailRow.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { ClientDatabaseRecord } from '../../../lib/configuration.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { databaseRoleLabel } from '../../../lib/options.ts';
+import { clientDatabasePaths, parseId } from '../../../lib/records.ts';
+
+const databaseId = parseId(Astro.params.databaseId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let record: ClientDatabaseRecord | undefined;
+let error: string | undefined;
+let notFound = databaseId === undefined;
+
+if (databaseId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const result = await client.deleteClientDatabase(databaseId);
+    if (result.ok) return Astro.redirect(clientDatabasePaths.list, 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+
+  // The confirmation page names the record; after a refused deletion it shows why nothing was removed.
+  if (!notFound) {
+    const current = await client.getClientDatabase(databaseId);
+    if (current.ok) record = current.value;
+    else if (isUnauthorized(current.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (current.error.status === 404) notFound = true;
+    else error ??= current.error.message;
+  }
+}
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout
+  title={record ? `Delete ${record.databaseName} · Client databases · Maryam` : 'Client database not found · Maryam'}
+>
+  {notFound && <NotFoundPanel what="Client database" backHref={clientDatabasePaths.list} backLabel="Back to client databases" />}
+  <FormError message={error} />
+  {
+    record && !notFound && databaseId !== undefined && (
+      <section data-delete="client-database">
+        <h1 class="text-2xl font-semibold tracking-tight">Delete client database</h1>
+        <p class="mt-2 text-sm text-slate-600">
+          Deleting a client database removes its record only; nothing else refers to it. This cannot be undone.
+        </p>
+
+        <dl class="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+          <DetailRow label="Client code" value={record.clientCode} />
+          <DetailRow label="Database name" value={record.databaseName} />
+          <DetailRow label="Database role" value={databaseRoleLabel(record.databaseRole)} />
+          <DetailRow label="Environment" value={record.environmentCode} empty="None (shared by all environments)" />
+        </dl>
+
+        <ConfirmDeleteForm
+          action={clientDatabasePaths.remove(databaseId)}
+          cancelHref={clientDatabasePaths.detail(databaseId)}
+          cancelLabel="Cancel"
+          confirmLabel="Delete database"
+        />
+      </section>
+    )
+  }
+</AppLayout>

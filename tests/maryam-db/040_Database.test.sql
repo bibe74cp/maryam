@@ -1,5 +1,18 @@
 EXEC tSQLt.NewTestClass 'DatabaseTests';
 GO
+CREATE PROCEDURE DatabaseTests.[test adding a database returns the identifier of the row it created]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+    EXEC cfg.AddServer @ClientCode = 'ACME', @ServerName = N'acme-sql01';
+    DECLARE @DatabaseId INT;
+
+    EXEC cfg.AddDatabase @ClientCode = 'ACME', @DatabaseName = N'Acme_DWH_DEV', @DatabaseRole = 'WAREHOUSE', @EnvironmentCode = 'DEV', @DatabaseId = @DatabaseId OUTPUT;
+
+    DECLARE @Actual NVARCHAR (128) = (SELECT [DatabaseName] FROM cfg.ClientDatabase WHERE [DatabaseId] = @DatabaseId);
+    EXEC tSQLt.AssertEqualsString @Expected = N'Acme_DWH_DEV', @Actual = @Actual;
+END;
+GO
 CREATE PROCEDURE DatabaseTests.[test the environments are exactly DEV, QA and PROD]
 AS
 BEGIN

@@ -1,0 +1,78 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import TextField from '../../../components/TextField.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import {
+  serverChange,
+  serverFormFromRecord,
+  serverFormFromRequest,
+  type ServerFormValues,
+} from '../../../lib/crud-forms.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { parseId, serverPaths } from '../../../lib/records.ts';
+
+const clientId = parseId(Astro.params.clientId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let values: ServerFormValues | undefined;
+let error: string | undefined;
+let notFound = clientId === undefined;
+
+if (clientId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    values = serverFormFromRequest(form);
+    const result = await client.updateServer(clientId, serverChange(values));
+    if (result.ok) return Astro.redirect(serverPaths.detail(clientId), 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  } else {
+    const result = await client.getServer(clientId);
+    if (result.ok) values = serverFormFromRecord(result.value);
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+}
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout title={!notFound && values ? `Edit ${values.serverName} · Servers · Maryam` : 'Server not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Server" backHref={serverPaths.list} backLabel="Back to servers" />}
+  <FormError message={error} />
+  {
+    values && !notFound && clientId !== undefined && (
+      <section>
+        <h1 class="text-2xl font-semibold tracking-tight">Edit server</h1>
+        <p class="mt-2 text-sm text-slate-600">
+          Renaming a server changes it for the client's connections too. The client of a server cannot be changed.
+        </p>
+
+        <form method="post" action={serverPaths.edit(clientId)} class="mt-6 space-y-4">
+          <input type="hidden" name="clientCode" value={values.clientCode} />
+          <div>
+            <p class="text-sm font-medium text-slate-700">Client</p>
+            <p class="mt-1 text-slate-900" data-client-code>{values.clientCode}</p>
+          </div>
+          <TextField name="serverName" label="Server name" value={values.serverName} required autofocus />
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+              Save changes
+            </button>
+            <a
+              href={serverPaths.detail(clientId)}
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              Cancel
+            </a>
+          </div>
+        </form>
+      </section>
+    )
+  }
+</AppLayout>

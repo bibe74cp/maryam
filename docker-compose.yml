@@ -86,6 +86,7 @@ services:
       DB_USER: sa
       DB_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
       DB_NAME: ${MSSQL_DATABASE:-Maryam}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
     ports:
       # Loopback only: the backend is not reachable from the network.
       - "127.0.0.1:${BACKEND_PORT:-3000}:3000"

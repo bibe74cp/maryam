@@ -61,6 +61,9 @@ $password = 'Verif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $ports = @{ MSSQL_PORT = Get-FreePort; BACKEND_PORT = Get-FreePort; FRONTEND_PORT = Get-FreePort }
 $database = 'Maryam'
 $script:settingsCounter = 0
+# The throwaway user the checks sign in with, and the session cookie kept per frontend port.
+$script:appUser = @{ Username = 'webverify'; Password = 'Verif1cationUser!' + [guid]::NewGuid().ToString('N').Substring(0, 8) }
+$script:sessions = @{}
 
 # Writes a settings file and returns its path. A $null value leaves the setting out.
 function New-Settings([hashtable] $Values) {
@@ -87,13 +90,14 @@ function Invoke-Compose {
         [string[]] $Arguments,
         [string] $SettingsFile = (Get-Settings),
         [string] $ProjectDirectory = $script:projectDirectory,
-        [string] $ExtraFile
+        [string] $ExtraFile,
+        [string] $InputText
     )
     $prefix = @($composeCommand | Select-Object -Skip 1)
     $files = @('-f', (Join-Path $ProjectDirectory 'docker-compose.yml'))
     if ($ExtraFile) { $files += @('-f', $ExtraFile) }
     $all = $prefix + @('--project-directory', $ProjectDirectory) + $files + @('--env-file', $SettingsFile, '-p', $project) + $Arguments
-    $output = & $composeCommand[0] @all 2>&1 | Out-String
+    $output = if ($InputText) { $InputText | & $composeCommand[0] @all 2>&1 | Out-String } else { & $composeCommand[0] @all 2>&1 | Out-String }
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
 }
 
@@ -128,24 +132,105 @@ function Wait-Until([scriptblock] $Condition, [string] $What, [int] $Minutes = $
     throw "Timed out after $Minutes minutes waiting for $What."
 }
 
-# One request to the host. Returns $null when nothing answers, otherwise the status code and the body.
-function Get-Http([string] $Url) {
+# One request to the host, without following redirects. Returns $null when nothing answers, otherwise the
+# status code, the body, the redirect target and the cookies set. Unless -Anonymous is given, the session
+# cookie kept for the frontend port in the URL is sent.
+function Get-Http {
+    param(
+        [string] $Url,
+        [string] $Method = 'GET',
+        [hashtable] $Form,
+        [string] $Cookie,
+        [switch] $Anonymous
+    )
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(15)
     try {
-        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 15
-        return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = [string]$response.Content }
+        $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method), $Url)
+        $session = $Cookie
+        if (-not $session -and -not $Anonymous -and $Url -match '^http://127\.0\.0\.1:(\d+)/') {
+            $port = [int]$Matches[1]
+            if ($script:sessions.ContainsKey($port)) { $session = $script:sessions[$port] }
+        }
+        if ($session) { $null = $request.Headers.TryAddWithoutValidation('Cookie', $session) }
+        if ($Form -and $Form.Count -gt 0) {
+            $pairs = $Form.GetEnumerator() | ForEach-Object { "$([Uri]::EscapeDataString([string]$_.Key))=$([Uri]::EscapeDataString([string]$_.Value))" }
+            $request.Content = [System.Net.Http.StringContent]::new(($pairs -join '&'), [System.Text.Encoding]::UTF8, 'application/x-www-form-urlencoded')
+        }
+        $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        $cookies = [System.Collections.Generic.List[string]]::new()
+        $values = $null
+        if ($response.Headers.TryGetValues('Set-Cookie', [ref]$values)) { $cookies.AddRange([string[]]$values) }
+        # A redirect target is reported path only, whether the server sent it relative or absolute.
+        $location = if ($response.Headers.Location) { $response.Headers.Location.ToString() } else { '' }
+        if ($location -match '^https?://[^/]+(/.*)?$') { $location = if ($Matches[1]) { $Matches[1] } else { '/' } }
+        return [pscustomobject]@{
+            Status = [int]$response.StatusCode
+            Body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            Location = $location
+            SetCookies = @($cookies)
+        }
     }
     catch { return $null }
+    finally { $client.Dispose() }
 }
 
 function Get-BackendUrl([int] $Port = $ports.BACKEND_PORT) { "http://127.0.0.1:$Port/health" }
 function Get-FrontendUrl([int] $Port = $ports.FRONTEND_PORT) { "http://127.0.0.1:$Port/" }
+function Get-FrontendPageUrl([string] $Path, [int] $Port = $ports.FRONTEND_PORT) { "http://127.0.0.1:$Port/$($Path.TrimStart('/'))" }
+function Get-LoginUrl([int] $Port = $ports.FRONTEND_PORT) { Get-FrontendPageUrl 'login' $Port }
 
-function Wait-Http([string] $Url, [string] $What) {
-    return Wait-Until { $r = Get-Http $Url; if ($r -and $r.Status -eq 200) { $r } } $What
+function Wait-Http([string] $Url, [string] $What, [switch] $Anonymous) {
+    return Wait-Until { $r = Get-Http $Url -Anonymous:$Anonymous; if ($r -and $r.Status -eq 200) { $r } } $What
 }
+
+# Creates the throwaway user the checks sign in with, once the backend is up and the deployment has run.
+function Initialize-AppUser {
+    $exists = (Invoke-Query "SELECT COUNT(*) FROM app.AppUser WHERE Username = N'$($script:appUser.Username)'")[0]
+    if ($exists -ne '0') { return }
+    $created = Invoke-Compose -Arguments @('exec', '-T', 'backend', 'npm', 'run', 'user', '--', 'create', $script:appUser.Username) -InputText $script:appUser.Password
+    if ($created.ExitCode -ne 0) { throw "Creating the user '$($script:appUser.Username)' failed:`n$($created.Output)" }
+}
+
+# Signs the throwaway user in on a frontend port and keeps the session cookie for later requests there.
+function Connect-AppUser([int] $Port = $ports.FRONTEND_PORT) {
+    if ($script:sessions.ContainsKey($Port)) { return $script:sessions[$Port] }
+    $response = Get-Http (Get-LoginUrl $Port) -Method POST -Anonymous -Form @{ username = $script:appUser.Username; password = $script:appUser.Password; next = '/' }
+    if (-not $response -or $response.Status -ne 303) { throw "Signing in on port $Port should redirect, got $(if ($response) { $response.Status } else { 'nothing' })." }
+    $setCookie = @($response.SetCookies | Where-Object { $_ -cmatch '^maryam_session=[^;]+' }) | Select-Object -First 1
+    if (-not $setCookie) { throw 'Signing in should set the maryam_session cookie.' }
+    $script:sessions[$Port] = ($setCookie -split ';')[0]
+    return $script:sessions[$Port]
+}
+
+# Submits a form on a frontend page of the signed-in session and returns the response.
+function Send-Form([string] $Path, [hashtable] $Form = @{}) {
+    $response = Get-Http (Get-FrontendPageUrl $Path) -Method POST -Form $Form
+    if (-not $response) { throw "Nothing answered the form submission to $Path." }
+    return $response
+}
+
+# A regular expression that finds text in a rendered page, where quotes may be written as HTML entities.
+function Get-HtmlPattern([string] $Text) {
+    return [regex]::Escape($Text).Replace("'", "(?:'|&#39;)").Replace('"', '(?:"|&quot;)')
+}
+
+# The message of the alert a page shows after a rejected submission, or '' when there is none.
+function Get-Alert([string] $Html) {
+    $match = [regex]::Match($Html, '<p role="alert"[^>]*>([\s\S]*?)</p>')
+    if (-not $match.Success) { return '' }
+    return $match.Groups[1].Value.Trim()
+}
+
+# A name no earlier run used, valid as a client code or a server, database or connection name.
+function New-Code([string] $Prefix) { "${Prefix}_$([guid]::NewGuid().ToString('N').Substring(0, 6).ToUpperInvariant())" }
 
 # What the home page says about each part: @{ backend = 'up'; database = 'down' }.
 function Get-PageStatus([string] $Url = (Get-FrontendUrl)) {
+    $null = Connect-AppUser ([Uri]$Url).Port
     $page = Get-Http $Url
     if (-not $page -or $page.Status -ne 200) { throw "The home page at $Url did not answer with 200 (got $(if ($page) { $page.Status } else { 'nothing' }))." }
     $status = @{}
@@ -163,16 +248,18 @@ function Invoke-Query([string] $Query, [string] $Db = $database) {
 
 $script:stackReady = $false
 
-# Waits until the backend and the page answer, after an "up -d" that has already succeeded.
+# Waits until the backend answers and the sign-in page is served, creates the throwaway user and signs it in.
 function Wait-StackReady {
     $null = Wait-Http (Get-BackendUrl) 'the backend health endpoint'
-    $null = Wait-Http (Get-FrontendUrl) 'the frontend page'
+    $null = Wait-Http (Get-LoginUrl) 'the sign-in page' -Anonymous
+    Initialize-AppUser
+    $null = Connect-AppUser
     $script:stackReady = $true
 }
 
-# Makes sure the whole stack is up, with the page answering (starts it when needed).
+# Makes sure the whole stack is up and signed in (starts it when needed).
 function Ensure-Stack {
-    if ($script:stackReady) { return }
+    if ($script:stackReady) { $null = Connect-AppUser; return }
     $up = Invoke-Compose -Arguments @('up', '-d')
     if ($up.ExitCode -ne 0) { throw "docker-compose up -d failed:`n$($up.Output)" }
     Wait-StackReady
@@ -183,6 +270,7 @@ function Reset-Stack([switch] $KeepData) {
     if (-not $KeepData) { $arguments += '-v' }
     $null = Invoke-Compose -Arguments $arguments
     $script:stackReady = $false
+    $script:sessions = @{}
 }
 
 # A copy of the files the containers use, to change without touching the repository.
@@ -221,6 +309,13 @@ function Assert-Refused([int] $Port, [string] $What) {
     $refused = $false
     try { $client.Connect('127.0.0.1', $Port) } catch { $refused = $true } finally { $client.Dispose() }
     Assert-True $refused "Nothing should listen on $What (port $Port)."
+}
+
+# Checks that a rejected form submission is rendered again (status 200) with the expected alert message.
+function Assert-FormError($Response, [string] $Expected) {
+    Assert-True ($Response.Status -eq 200) "A rejected form should be shown again with status 200, got $($Response.Status)."
+    $alert = Get-Alert $Response.Body
+    Assert-True ($alert -match (Get-HtmlPattern $Expected)) "Expected the error '$Expected', got '$alert'."
 }
 
 try {
@@ -263,6 +358,101 @@ try {
         foreach ($class in 'bg-emerald-100', 'rounded-xl', 'max-w-2xl') {
             Assert-True ($html -match [regex]::Escape(".$class")) "The delivered stylesheet should define .$class."
         }
+    }
+
+    Test-Case 'anonymous visitors are sent to the login page' {
+        Ensure-Stack
+        $homePage = Get-Http (Get-FrontendUrl) -Anonymous
+        Assert-True ($homePage.Status -eq 302 -and $homePage.Location -eq '/login') "An anonymous visitor should be sent to /login, got $($homePage.Status) $($homePage.Location)."
+        $list = Get-Http (Get-FrontendPageUrl 'clients?page=2') -Anonymous
+        Assert-True ($list.Status -eq 302 -and $list.Location -eq '/login?next=%2Fclients%3Fpage%3D2') "The redirect should keep the requested page, got $($list.Status) $($list.Location)."
+    }
+
+    Test-Case 'the login page is styled by the UI library' {
+        Ensure-Stack
+        $login = Get-Http (Get-LoginUrl) -Anonymous
+        Assert-True ($login.Status -eq 200) "The login page should answer 200, got $($login.Status)."
+        foreach ($class in 'max-w-sm', 'rounded-lg', 'bg-slate-900', 'bg-slate-50') {
+            Assert-True ($login.Body -match [regex]::Escape(".$class")) "The delivered stylesheet should define and use .$class."
+        }
+        Assert-True ($login.Body -match '<form method="post" action="/login"') 'The login form should post to /login.'
+        foreach ($field in 'name="username"', 'name="password"', 'type="password"') {
+            Assert-True ($login.Body.Contains($field)) "The login form should have the field $field."
+        }
+    }
+
+    Test-Case 'bad credentials show the generic error' {
+        Ensure-Stack
+        $wrong = Get-Http (Get-LoginUrl) -Method POST -Anonymous -Form @{ username = $script:appUser.Username; password = 'NotThePassword!123'; next = '/' }
+        Assert-True ($wrong.Status -eq 200) "A rejected sign-in should stay on the login page, got $($wrong.Status)."
+        Assert-True (@($wrong.SetCookies).Count -eq 0) 'A rejected sign-in must not set a cookie.'
+        Assert-True ((Get-Alert $wrong.Body) -eq 'Invalid username or password.') "The alert should be the generic sign-in error, got '$(Get-Alert $wrong.Body)'."
+        $unknown = Get-Http (Get-LoginUrl) -Method POST -Anonymous -Form @{ username = 'no-such-user'; password = 'NotThePassword!123'; next = '/' }
+        Assert-True ((Get-Alert $unknown.Body) -eq 'Invalid username or password.') "An unknown user should get the same message, got '$(Get-Alert $unknown.Body)'."
+    }
+
+    Test-Case 'signing in returns to the requested page with an HttpOnly cookie' {
+        Ensure-Stack
+        $form = Get-Http (Get-FrontendPageUrl 'login?next=%2Fclients%3Fpage%3D2') -Anonymous
+        Assert-True ($form.Status -eq 200 -and $form.Body -match '<input type="hidden" name="next" value="/clients\?page=2"') 'The login form should keep the requested page in its hidden next field.'
+        $signedIn = Get-Http (Get-LoginUrl) -Method POST -Anonymous -Form @{ username = $script:appUser.Username; password = $script:appUser.Password; next = '/clients?page=2' }
+        Assert-True ($signedIn.Status -eq 303 -and $signedIn.Location -eq '/clients?page=2') "Signing in should redirect to the requested page, got $($signedIn.Status) $($signedIn.Location)."
+        $cookie = @($signedIn.SetCookies | Where-Object { $_ -cmatch '^maryam_session=' }) | Select-Object -First 1
+        Assert-True ($cookie -ne $null -and $cookie -ne '') 'Signing in should set the maryam_session cookie.'
+        foreach ($attribute in 'HttpOnly', 'SameSite=Lax', 'Path=/') {
+            Assert-True ($cookie -match [regex]::Escape($attribute)) "The session cookie should carry $attribute, got: $cookie"
+        }
+        Assert-True ($cookie -notmatch ';\s*Secure') "The session cookie should not be Secure on plain HTTP: $cookie"
+        $page = Get-Http (Get-FrontendPageUrl 'clients?page=2') -Cookie (($cookie -split ';')[0])
+        Assert-True ($page.Status -eq 200) "The requested page should load with the new cookie, got $($page.Status)."
+        Assert-True ($page.Body -match 'aria-current="page"') 'The navigation should mark the current page.'
+        $offsite = Get-Http (Get-LoginUrl) -Method POST -Anonymous -Form @{ username = $script:appUser.Username; password = $script:appUser.Password; next = 'https://elsewhere.example/' }
+        Assert-True ($offsite.Status -eq 303 -and $offsite.Location -eq '/') "Signing in with an off-site next should go home, got $($offsite.Status) $($offsite.Location)."
+    }
+
+    Test-Case 'signed-in pages show the user, the navigation and sign-out' {
+        Ensure-Stack
+        $homePage = Get-Http (Get-FrontendUrl)
+        Assert-True ($homePage.Status -eq 200) "The signed-in home page should answer 200, got $($homePage.Status)."
+        Assert-True ($homePage.Body -match ('data-current-user[^>]*>\s*' + [regex]::Escape($script:appUser.Username))) 'The layout should show the signed-in username.'
+        Assert-True ($homePage.Body -match '<nav aria-label="Main"') 'The layout should show the main navigation.'
+        foreach ($link in @(@('/', 'Home'), @('/clients', 'Clients'), @('/client-databases', 'Client databases'), @('/connections', 'Connections'), @('/environments', 'Environments'), @('/servers', 'Servers'))) {
+            $pattern = 'href="' + [regex]::Escape($link[0]) + '"[^>]*>\s*' + [regex]::Escape($link[1]) + '\s*<'
+            Assert-True ($homePage.Body -match $pattern) "The navigation should link to $($link[1]) at $($link[0])."
+        }
+        Assert-True ($homePage.Body -match '<form method="post" action="/logout"') 'The layout should offer the sign-out form.'
+        Assert-True ($homePage.Body -match '>\s*Sign out\s*<') 'The sign-out button should be labelled Sign out.'
+    }
+
+    Test-Case 'a signed-in visitor is sent away from the login page' {
+        Ensure-Stack
+        $login = Get-Http (Get-LoginUrl)
+        Assert-True ($login.Status -eq 302 -and $login.Location -eq '/') "A signed-in visitor should be sent away from /login, got $($login.Status) $($login.Location)."
+    }
+
+    Test-Case 'signing out ends the session' {
+        Ensure-Stack
+        $cookie = Connect-AppUser
+        try {
+            $out = Get-Http (Get-FrontendPageUrl 'logout') -Method POST -Cookie $cookie
+            Assert-True ($out.Status -eq 303 -and $out.Location -eq '/login') "Signing out should redirect to /login, got $($out.Status) $($out.Location)."
+            $cleared = @($out.SetCookies | Where-Object { $_ -cmatch '^maryam_session=' })
+            Assert-True ($cleared.Count -gt 0 -and $cleared[0] -match 'Max-Age=0') "Signing out should clear the session cookie, got: $($out.SetCookies -join ' | ')"
+            $after = Get-Http (Get-FrontendUrl) -Cookie $cookie
+            Assert-True ($after.Status -eq 302 -and $after.Location -eq '/login') "The old cookie should no longer open the home page, got $($after.Status) $($after.Location)."
+        }
+        finally { $script:sessions.Remove($ports.FRONTEND_PORT) }
+    }
+
+    Test-Case 'the health endpoint stays public while the API needs a session' {
+        Ensure-Stack
+        $health = Get-Http (Get-BackendUrl) -Anonymous
+        Assert-True ($health.Status -eq 200) "The health endpoint should answer 200 without a session, got $($health.Status)."
+        $body = $health.Body | ConvertFrom-Json
+        Assert-True ($body.status -eq 'ok') "Unexpected health body: $($health.Body)"
+        $api = Get-Http "http://127.0.0.1:$($ports.BACKEND_PORT)/api/clients" -Anonymous
+        Assert-True ($api.Status -eq 401) "The API should answer 401 without a session, got $($api.Status)."
+        Assert-True ($api.Body -match 'Authentication required') "The API refusal should say authentication is required: $($api.Body)"
     }
 
     Test-Case 'the backend and the page report a database that is down, and recover' {
@@ -315,7 +505,7 @@ try {
         Assert-True ($up.ExitCode -eq 0) "up with other ports failed:`n$($up.Output)"
         try {
             $null = Wait-Http (Get-BackendUrl $other.BACKEND_PORT) 'the backend on its new port'
-            $null = Wait-Http (Get-FrontendUrl $other.FRONTEND_PORT) 'the frontend on its new port'
+            $null = Wait-Http (Get-LoginUrl $other.FRONTEND_PORT) 'the frontend on its new port' -Anonymous
             $page = Get-PageStatus (Get-FrontendUrl $other.FRONTEND_PORT)
             Assert-True ($page.backend -eq 'up' -and $page.database -eq 'up') "The page should still show both up, it shows: $($page | ConvertTo-Json -Compress)"
             Assert-Refused $ports.BACKEND_PORT 'the previous backend port'
@@ -399,6 +589,203 @@ services:
         }
     }
 
+    Test-Case 'a client is created, listed, viewed, edited and deleted through the pages' {
+        Ensure-Stack
+        $code = New-Code 'CLI'
+        $name = "Client $code"
+        $created = Send-Form 'clients/new' @{ clientCode = $code; displayName = $name }
+        Assert-True ($created.Status -eq 303) "Creating a client should redirect to its page, got $($created.Status)."
+        $id = if ($created.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($id -ne '') "The redirect should point at the new client, got $($created.Location)."
+        $detail = Get-Http (Get-FrontendPageUrl "clients/$id")
+        Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="client"') "The client page should show the record, got $($detail.Status)."
+        Assert-True ($detail.Body.Contains($code) -and $detail.Body.Contains($name)) 'The client page should show its code and display name.'
+        $list = Get-Http (Get-FrontendPageUrl 'clients')
+        Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-client-id="' + $id + '"')) 'The new client should be listed.'
+        $duplicate = Send-Form 'clients/new' @{ clientCode = $code; displayName = 'Another' }
+        Assert-FormError $duplicate "Client code '$code' is already in use."
+        $blank = Send-Form 'clients/new' @{ clientCode = (New-Code 'BLK'); displayName = '' }
+        Assert-FormError $blank "Display name '' is not valid: it must not be blank."
+        $renamed = "Client $code renamed"
+        $saved = Send-Form "clients/$id/edit" @{ clientCode = $code; displayName = $renamed }
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/clients/$id") "Saving the edit should redirect back to the client, got $($saved.Status) $($saved.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl "clients/$id")).Body.Contains($renamed)) 'The client page should show the new display name.'
+        $confirm = Get-Http (Get-FrontendPageUrl "clients/$id/delete")
+        Assert-True ($confirm.Status -eq 200 -and $confirm.Body -match 'data-delete="client"') 'The delete page should name the record and offer deletion.'
+        $deleted = Send-Form "clients/$id/delete"
+        Assert-True ($deleted.Status -eq 303 -and $deleted.Location -eq '/clients') "Deleting should return to the clients list, got $($deleted.Status) $($deleted.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl 'clients')).Body -notmatch ('data-client-id="' + $id + '"')) 'The deleted client should no longer be listed.'
+    }
+
+    Test-Case 'a server is created, listed, viewed, edited and deleted through the pages' {
+        Ensure-Stack
+        $clientCode = New-Code 'SRVCLI'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($clientId -ne '') "Creating the client for the server should redirect to it, got $($createdClient.Status) $($createdClient.Location)."
+        $serverName = New-Code 'SRV'
+        $created = Send-Form 'servers/new' @{ clientCode = $clientCode; serverName = $serverName }
+        Assert-True ($created.Status -eq 303 -and $created.Location -eq "/servers/$clientId") "Creating a server should redirect to its page, got $($created.Status) $($created.Location)."
+        $detail = Get-Http (Get-FrontendPageUrl "servers/$clientId")
+        Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="server"' -and $detail.Body.Contains($serverName)) 'The server page should show the server name.'
+        $list = Get-Http (Get-FrontendPageUrl 'servers')
+        Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-server-client-id="' + $clientId + '"')) 'The server should be listed.'
+        $duplicate = Send-Form 'servers/new' @{ clientCode = $clientCode; serverName = (New-Code 'SRV') }
+        Assert-FormError $duplicate "Client '$clientCode' already has a server recorded."
+        $renamed = New-Code 'SRV'
+        $saved = Send-Form "servers/$clientId/edit" @{ clientCode = $clientCode; serverName = $renamed }
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/servers/$clientId") "Saving the server should redirect back, got $($saved.Status) $($saved.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl "servers/$clientId")).Body.Contains($renamed)) 'The server page should show the new name.'
+        $confirm = Get-Http (Get-FrontendPageUrl "servers/$clientId/delete")
+        Assert-True ($confirm.Status -eq 200 -and $confirm.Body -match 'data-delete="server"') 'The delete page should offer deletion.'
+        $deleted = Send-Form "servers/$clientId/delete"
+        Assert-True ($deleted.Status -eq 303 -and $deleted.Location -eq '/servers') "Deleting the server should return to the list, got $($deleted.Status) $($deleted.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl 'servers')).Body -notmatch ('data-server-client-id="' + $clientId + '"')) 'The deleted server should no longer be listed.'
+        $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'a client database is created, listed, viewed, edited and deleted through the pages' {
+        Ensure-Stack
+        $clientCode = New-Code 'DBCLI'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($clientId -ne '') "Creating the client for the database should redirect to it, got $($createdClient.Status) $($createdClient.Location)."
+        $createdServer = Send-Form 'servers/new' @{ clientCode = $clientCode; serverName = (New-Code 'SRV') }
+        Assert-True ($createdServer.Status -eq 303) "Creating the server the database sits on should redirect, got $($createdServer.Status)."
+        $databaseName = New-Code 'DB'
+        $created = Send-Form 'client-databases/new' @{ clientCode = $clientCode; databaseName = $databaseName; databaseRole = 'WAREHOUSE'; environmentCode = 'QA' }
+        Assert-True ($created.Status -eq 303) "Creating a client database should redirect to its page, got $($created.Status)."
+        $databaseId = if ($created.Location -match '^/client-databases/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($databaseId -ne '') "The redirect should point at the new database, got $($created.Location)."
+        $detail = Get-Http (Get-FrontendPageUrl "client-databases/$databaseId")
+        Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="client-database"' -and $detail.Body.Contains($databaseName)) 'The database page should show the record.'
+        Assert-True ($detail.Body.Contains('QA')) 'The database page should show its environment.'
+        $list = Get-Http (Get-FrontendPageUrl 'client-databases')
+        Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-database-id="' + $databaseId + '"')) 'The client database should be listed.'
+        $saved = Send-Form "client-databases/$databaseId/edit" @{ clientCode = $clientCode; databaseName = $databaseName; databaseRole = 'COMMON_LANDING'; environmentCode = '' }
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/client-databases/$databaseId") "Saving the database should redirect back, got $($saved.Status) $($saved.Location)."
+        $editedDetail = Get-Http (Get-FrontendPageUrl "client-databases/$databaseId")
+        Assert-True ($editedDetail.Body.Contains('Common landing')) 'The database page should show the new role.'
+        $confirm = Get-Http (Get-FrontendPageUrl "client-databases/$databaseId/delete")
+        Assert-True ($confirm.Status -eq 200 -and $confirm.Body -match 'data-delete="client-database"') 'The delete page should offer deletion.'
+        $deleted = Send-Form "client-databases/$databaseId/delete"
+        Assert-True ($deleted.Status -eq 303 -and $deleted.Location -eq '/client-databases') "Deleting the database should return to the list, got $($deleted.Status) $($deleted.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl 'client-databases')).Body -notmatch ('data-database-id="' + $databaseId + '"')) 'The deleted database should no longer be listed.'
+        $null = Send-Form "servers/$clientId/delete"
+        $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'a connection is created, viewed, edited and deleted, and a secret value is refused' {
+        Ensure-Stack
+        $clientCode = New-Code 'CXCLI'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($clientId -ne '') "Creating the client for the connection should redirect to it, got $($createdClient.Status) $($createdClient.Location)."
+        $serverName = New-Code 'SRV'
+        $createdServer = Send-Form 'servers/new' @{ clientCode = $clientCode; serverName = $serverName }
+        Assert-True ($createdServer.Status -eq 303) "Creating the server of the connection should redirect, got $($createdServer.Status)."
+        $databaseName = New-Code 'DB'
+        $connectionName = New-Code 'CX'
+        $secret = 'password123'
+        $refused = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Secret'; credentialRef = $secret }
+        Assert-FormError $refused "The credential reference of connection '$connectionName' must be a reference such as keyvault://vault/secret, not a secret value."
+        Assert-True (-not $refused.Body.Contains($secret)) 'The rejected secret value must not be shown again on the form.'
+        $credentialRef = 'keyvault://maryam-verify/connection'
+        $created = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Secret'; credentialRef = $credentialRef }
+        Assert-True ($created.Status -eq 303) "Creating a connection should redirect to its page, got $($created.Status)."
+        $connectionId = if ($created.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($connectionId -ne '') "The redirect should point at the new connection, got $($created.Location)."
+        $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+        Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="connection"' -and $detail.Body.Contains($connectionName)) 'The connection page should show the record.'
+        Assert-True ($detail.Body.Contains($credentialRef)) 'The connection page should show the credential reference.'
+        $list = Get-Http (Get-FrontendPageUrl 'connections')
+        Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-connection-id="' + $connectionId + '"')) 'The connection should be listed.'
+        $renamed = New-Code 'CX'
+        $saved = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $renamed; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'ManagedIdentity'; credentialRef = '' }
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/connections/$connectionId") "Saving the connection should redirect back, got $($saved.Status) $($saved.Location)."
+        $editedDetail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+        Assert-True ($editedDetail.Body.Contains($renamed) -and $editedDetail.Body.Contains('ManagedIdentity')) 'The connection page should show the new name and authentication method.'
+        $confirm = Get-Http (Get-FrontendPageUrl "connections/$connectionId/delete")
+        Assert-True ($confirm.Status -eq 200 -and $confirm.Body -match 'data-delete="connection"') 'The delete page should offer deletion.'
+        $deleted = Send-Form "connections/$connectionId/delete"
+        Assert-True ($deleted.Status -eq 303 -and $deleted.Location -eq '/connections') "Deleting the connection should return to the list, got $($deleted.Status) $($deleted.Location)."
+        Assert-True ((Get-Http (Get-FrontendPageUrl 'connections')).Body -notmatch ('data-connection-id="' + $connectionId + '"')) 'The deleted connection should no longer be listed.'
+        $null = Send-Form "servers/$clientId/delete"
+        $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'deleting a record that still has dependants is refused with the reason' {
+        Ensure-Stack
+        $clientCode = New-Code 'REF'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($clientId -ne '') "Creating the referenced client should redirect to it, got $($createdClient.Status) $($createdClient.Location)."
+        $serverName = New-Code 'SRV'
+        $createdServer = Send-Form 'servers/new' @{ clientCode = $clientCode; serverName = $serverName }
+        Assert-True ($createdServer.Status -eq 303) "Creating the referenced server should redirect, got $($createdServer.Status)."
+        $databaseName = New-Code 'DB'
+        $createdDatabase = Send-Form 'client-databases/new' @{ clientCode = $clientCode; databaseName = $databaseName; databaseRole = 'WAREHOUSE'; environmentCode = 'DEV' }
+        $databaseId = if ($createdDatabase.Location -match '^/client-databases/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($databaseId -ne '') "Creating the referenced database should redirect to it, got $($createdDatabase.Status) $($createdDatabase.Location)."
+        $connectionName = New-Code 'CX'
+        $createdConnection = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Integrated'; credentialRef = '' }
+        $connectionId = if ($createdConnection.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
+        Assert-True ($connectionId -ne '') "Creating the referenced connection should redirect to it, got $($createdConnection.Status) $($createdConnection.Location)."
+
+        $clientRefusal = Send-Form "clients/$clientId/delete"
+        Assert-FormError $clientRefusal ("Client '$clientCode' still has the server '$serverName', databases '$databaseName', connections '$connectionName' recorded. Remove them before removing the client.")
+        $serverRefusal = Send-Form "servers/$clientId/delete"
+        Assert-FormError $serverRefusal ("Server '$serverName' of client '$clientCode' still has databases '$databaseName', connections '$connectionName' recorded. Remove them before removing the server.")
+
+        $removed = Send-Form "connections/$connectionId/delete"
+        Assert-True ($removed.Status -eq 303) "Removing the connection first should succeed, got $($removed.Status) $($removed.Location)."
+        $removed = Send-Form "client-databases/$databaseId/delete"
+        Assert-True ($removed.Status -eq 303) "Removing the database next should succeed, got $($removed.Status) $($removed.Location)."
+        $removed = Send-Form "servers/$clientId/delete"
+        Assert-True ($removed.Status -eq 303) "Removing the server next should succeed, got $($removed.Status) $($removed.Location)."
+        $removed = Send-Form "clients/$clientId/delete"
+        Assert-True ($removed.Status -eq 303 -and $removed.Location -eq '/clients') "Removing the unreferenced client should succeed, got $($removed.Status) $($removed.Location)."
+    }
+
+    Test-Case 'environments can only be edited, never created or deleted' {
+        Ensure-Stack
+        $list = Get-Http (Get-FrontendPageUrl 'environments')
+        Assert-True ($list.Status -eq 200) "The environments list should answer 200, got $($list.Status)."
+        $actions = @([regex]::Matches($list.Body, '<form[^>]*action="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        $others = @($actions | Where-Object { $_ -ne '/logout' })
+        Assert-True ($others.Count -eq 0) "The environments list should offer no action besides sign-out, found: $($others -join ', ')."
+        Assert-True ($list.Body -notmatch 'href="/environments/new"' -and $list.Body -notmatch 'href="/environments/[A-Z]+/delete"') 'The environments list should offer no create or delete link.'
+        $devPosition = $list.Body.IndexOf('data-environment-code="DEV"')
+        $qaPosition = $list.Body.IndexOf('data-environment-code="QA"')
+        $prodPosition = $list.Body.IndexOf('data-environment-code="PROD"')
+        Assert-True ($devPosition -gt 0 -and $qaPosition -gt $devPosition -and $prodPosition -gt $qaPosition) 'The environments should be listed in sort order: DEV, QA, PROD.'
+        Assert-True ($list.Body -match 'href="/environments/DEV/edit"') 'The environments list should link to the edit page.'
+        foreach ($path in 'environments/new', 'environments/DEV/delete') {
+            $missing = Get-Http (Get-FrontendPageUrl $path)
+            Assert-True ($missing.Status -eq 404) "/$path should not exist, got $($missing.Status)."
+        }
+        $editPage = Get-Http (Get-FrontendPageUrl 'environments/DEV/edit')
+        Assert-True ($editPage.Status -eq 200 -and $editPage.Body -match '<form method="post" action="/environments/DEV/edit"') 'The environment edit page should post to its own address.'
+        Assert-True ($editPage.Body.Contains('name="environmentName"') -and $editPage.Body.Contains('name="sortOrder"')) 'The environment edit page should offer the name and sort order fields.'
+
+        $original = ((Invoke-Query "SELECT [EnvironmentName] + '|' + CAST([SortOrder] AS VARCHAR(3)) FROM cfg.Environment WHERE EnvironmentCode = 'DEV'")[0]) -split '\|', 2
+        try {
+            $editedName = 'Development (verification)'
+            $saved = Send-Form 'environments/DEV/edit' @{ environmentName = $editedName; sortOrder = '10' }
+            Assert-True ($saved.Status -eq 303 -and $saved.Location -eq '/environments/DEV') "Saving the environment should redirect to its page, got $($saved.Status) $($saved.Location)."
+            $detail = Get-Http (Get-FrontendPageUrl 'environments/DEV')
+            Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="environment"' -and $detail.Body.Contains($editedName)) 'The environment page should show the new name.'
+            $reordered = Get-Http (Get-FrontendPageUrl 'environments')
+            Assert-True ($reordered.Body.IndexOf('data-environment-code="DEV"') -gt $reordered.Body.IndexOf('data-environment-code="PROD"')) 'A higher sort order should move the environment last.'
+            $duplicate = Send-Form 'environments/DEV/edit' @{ environmentName = $editedName; sortOrder = '2' }
+            Assert-FormError $duplicate "Sort order 2 is already used by environment 'QA'."
+        }
+        finally {
+            $restored = Send-Form 'environments/DEV/edit' @{ environmentName = $original[0]; sortOrder = $original[1] }
+            Assert-True ($restored.Status -eq 303) "Restoring the environment should succeed, got $($restored.Status) $($restored.Location)."
+        }
+    }
+
     Test-Case 'the new settings are documented in the settings example' {
         $example = Get-Content (Join-Path $repo '.env.example') -Raw
         foreach ($setting in 'BACKEND_PORT', 'FRONTEND_PORT') {
@@ -408,7 +795,7 @@ services:
 
     Test-Case 'no password is in the repository files or in the images' {
         Ensure-Stack
-        $secrets = @($password)
+        $secrets = @($password, $script:appUser.Password)
         $real = Get-EnvFileValue 'MSSQL_SA_PASSWORD'
         if ($real) { $secrets += $real }
         # Every file git would commit: tracked, or untracked and not ignored.

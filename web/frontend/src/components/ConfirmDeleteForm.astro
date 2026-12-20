@@ -1,0 +1,22 @@
+---
+interface Props {
+  action: string;
+  cancelHref: string;
+  cancelLabel: string;
+  confirmLabel: string;
+}
+
+const { action, cancelHref, cancelLabel, confirmLabel } = Astro.props;
+---
+
+<form method="post" action={action} class="mt-8 flex flex-wrap items-center gap-3">
+  <button type="submit" class="rounded-lg bg-rose-700 px-4 py-2 font-medium text-white shadow-sm hover:bg-rose-600">
+    {confirmLabel}
+  </button>
+  <a
+    href={cancelHref}
+    class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+  >
+    {cancelLabel}
+  </a>
+</form>

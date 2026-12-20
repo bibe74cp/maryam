@@ -1,0 +1,79 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import TextField from '../../../components/TextField.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import {
+  clientFormFromRecord,
+  clientFormFromRequest,
+  clientInput,
+  type ClientFormValues,
+} from '../../../lib/crud-forms.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { clientPaths, parseId } from '../../../lib/records.ts';
+
+const clientId = parseId(Astro.params.clientId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let values: ClientFormValues | undefined;
+let error: string | undefined;
+let notFound = clientId === undefined;
+
+if (clientId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    values = clientFormFromRequest(form);
+    const result = await client.updateClient(clientId, clientInput(values));
+    if (result.ok) return Astro.redirect(clientPaths.detail(clientId), 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  } else {
+    const result = await client.getClient(clientId);
+    if (result.ok) values = clientFormFromRecord(result.value);
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+}
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout title={!notFound && values ? `Edit ${values.clientCode} · Clients · Maryam` : 'Client not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Client" backHref={clientPaths.list} backLabel="Back to clients" />}
+  <FormError message={error} />
+  {
+    values && !notFound && clientId !== undefined && (
+      <section>
+        <h1 class="text-2xl font-semibold tracking-tight">Edit client</h1>
+        <p class="mt-2 text-sm text-slate-600">Change the client code or display name, then save.</p>
+
+        <form method="post" action={clientPaths.edit(clientId)} class="mt-6 space-y-4">
+          <TextField
+            name="clientCode"
+            label="Client code"
+            value={values.clientCode}
+            required
+            autofocus
+            hint="Letters, digits and underscore, starting with a letter or underscore."
+          />
+          <TextField name="displayName" label="Display name" value={values.displayName} required />
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+              Save changes
+            </button>
+            <a
+              href={clientPaths.detail(clientId)}
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              Cancel
+            </a>
+          </div>
+        </form>
+      </section>
+    )
+  }
+</AppLayout>

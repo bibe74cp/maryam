@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  clientDatabaseChange,
+  clientDatabaseFormFromRecord,
+  clientDatabaseFormFromRequest,
+  clientDatabaseInput,
+  clientFormFromRecord,
+  clientFormFromRequest,
+  clientInput,
+  connectionChange,
+  connectionFormFromRecord,
+  connectionFormFromRequest,
+  connectionInput,
+  emptyClientDatabaseForm,
+  emptyClientForm,
+  emptyConnectionForm,
+  emptyServerForm,
+  environmentChange,
+  environmentFormFromRecord,
+  environmentFormFromRequest,
+  serverChange,
+  serverFormFromRecord,
+  serverFormFromRequest,
+  serverInput,
+  withoutCredentialRef,
+} from './crud-forms.ts';
+
+function form(entries: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(entries)) data.set(name, value);
+  return data;
+}
+
+test('client forms start empty, echo a record and read trimmed input', () => {
+  assert.deepEqual(emptyClientForm(), { clientCode: '', displayName: '' });
+  assert.deepEqual(clientFormFromRecord({ clientId: 1, clientCode: 'acme', displayName: 'Acme Ltd' }), {
+    clientCode: 'acme',
+    displayName: 'Acme Ltd',
+  });
+  const values = clientFormFromRequest(form({ clientCode: '  acme ', displayName: ' Acme Ltd ' }));
+  assert.deepEqual(values, { clientCode: 'acme', displayName: 'Acme Ltd' });
+  assert.deepEqual(clientInput(values), { clientCode: 'acme', displayName: 'Acme Ltd' });
+});
+
+test('server forms carry the client only when creating, and the server name on change', () => {
+  assert.deepEqual(emptyServerForm(), { clientCode: '', serverName: '' });
+  const record = { clientId: 4, clientCode: 'acme', serverName: 'sql-acme-01' };
+  assert.deepEqual(serverFormFromRecord(record), { clientCode: 'acme', serverName: 'sql-acme-01' });
+  const values = serverFormFromRequest(form({ clientCode: 'acme', serverName: ' sql-acme-01 ' }));
+  assert.deepEqual(serverInput(values), { clientCode: 'acme', serverName: 'sql-acme-01' });
+  assert.deepEqual(serverChange(values), { serverName: 'sql-acme-01' });
+});
+
+test('a client database without an environment sends null, so the procedure reports the rule', () => {
+  assert.deepEqual(emptyClientDatabaseForm(), {
+    clientCode: '',
+    databaseName: '',
+    databaseRole: 'WAREHOUSE',
+    environmentCode: '',
+  });
+  const warehouse = clientDatabaseFormFromRecord({
+    databaseId: 2,
+    clientId: 1,
+    clientCode: 'acme',
+    databaseName: 'dw_acme',
+    databaseRole: 'WAREHOUSE',
+    environmentCode: 'DEV',
+  });
+  assert.deepEqual(warehouse, {
+    clientCode: 'acme',
+    databaseName: 'dw_acme',
+    databaseRole: 'WAREHOUSE',
+    environmentCode: 'DEV',
+  });
+
+  const landing = clientDatabaseFormFromRecord({
+    databaseId: 3,
+    clientId: 1,
+    clientCode: 'acme',
+    databaseName: 'landing_acme',
+    databaseRole: 'COMMON_LANDING',
+    environmentCode: null,
+  });
+  assert.equal(landing.environmentCode, '');
+
+  const values = clientDatabaseFormFromRequest(
+    form({ clientCode: 'acme', databaseName: ' dw_acme ', databaseRole: 'WAREHOUSE', environmentCode: '' }),
+  );
+  assert.deepEqual(clientDatabaseInput(values), {
+    clientCode: 'acme',
+    databaseName: 'dw_acme',
+    databaseRole: 'WAREHOUSE',
+    environmentCode: null,
+  });
+  assert.deepEqual(clientDatabaseChange(values), {
+    databaseName: 'dw_acme',
+    databaseRole: 'WAREHOUSE',
+    environmentCode: null,
+  });
+});
+
+test('connection forms keep the credential reference but never hold a secret value', () => {
+  assert.deepEqual(emptyConnectionForm(), {
+    clientCode: '',
+    connectionName: '',
+    serverName: '',
+    databaseName: '',
+    authenticationMethod: 'Integrated',
+    credentialRef: '',
+  });
+
+  const record = {
+    connectionId: 5,
+    clientId: 1,
+    clientCode: 'acme',
+    connectionName: 'crm',
+    serverName: 'sql-acme-01',
+    databaseName: 'crm_prod',
+    authenticationMethod: 'Secret',
+    credentialRef: 'keyvault://vault/crm',
+  };
+  assert.deepEqual(connectionFormFromRecord(record), {
+    clientCode: 'acme',
+    connectionName: 'crm',
+    serverName: 'sql-acme-01',
+    databaseName: 'crm_prod',
+    authenticationMethod: 'Secret',
+    credentialRef: 'keyvault://vault/crm',
+  });
+  assert.deepEqual(
+    connectionFormFromRecord({ ...record, databaseName: null, credentialRef: null }),
+    {
+      clientCode: 'acme',
+      connectionName: 'crm',
+      serverName: 'sql-acme-01',
+      databaseName: '',
+      authenticationMethod: 'Secret',
+      credentialRef: '',
+    },
+  );
+
+  const values = connectionFormFromRequest(
+    form({
+      clientCode: 'acme',
+      connectionName: ' crm ',
+      serverName: ' sql-acme-01 ',
+      databaseName: '',
+      authenticationMethod: 'Integrated',
+      credentialRef: '',
+    }),
+  );
+  assert.deepEqual(connectionInput(values), {
+    clientCode: 'acme',
+    connectionName: 'crm',
+    serverName: 'sql-acme-01',
+    databaseName: null,
+    authenticationMethod: 'Integrated',
+    credentialRef: null,
+  });
+  assert.deepEqual(connectionChange(values), {
+    connectionName: 'crm',
+    serverName: 'sql-acme-01',
+    databaseName: null,
+    authenticationMethod: 'Integrated',
+    credentialRef: null,
+  });
+
+  const rejected = withoutCredentialRef({ ...values, authenticationMethod: 'Secret', credentialRef: 'hunter2' });
+  assert.deepEqual(rejected, {
+    clientCode: 'acme',
+    connectionName: 'crm',
+    serverName: 'sql-acme-01',
+    databaseName: '',
+    authenticationMethod: 'Secret',
+    credentialRef: '',
+  });
+});
+
+test('environment forms read the sort order as typed and turn only whole numbers into a number', () => {
+  const record = { environmentCode: 'DEV', environmentName: 'Development', sortOrder: 1 };
+  assert.deepEqual(environmentFormFromRecord(record), { environmentName: 'Development', sortOrder: '1' });
+  const values = environmentFormFromRequest(form({ environmentName: ' Development ', sortOrder: ' 2 ' }));
+  assert.deepEqual(values, { environmentName: 'Development', sortOrder: '2' });
+  assert.deepEqual(environmentChange(values), { environmentName: 'Development', sortOrder: 2 });
+
+  const bad = environmentFormFromRequest(form({ environmentName: 'Development', sortOrder: 'QA' }));
+  assert.equal(bad.sortOrder, 'QA');
+  assert.deepEqual(environmentChange(bad), { environmentName: 'Development', sortOrder: null });
+});

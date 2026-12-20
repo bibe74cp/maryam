@@ -1,0 +1,36 @@
+---
+interface Props {
+  name: string;
+  label: string;
+  value?: string | null;
+  options: { value: string; label: string }[];
+  required?: boolean;
+  hint?: string;
+  blankLabel?: string;
+  autofocus?: boolean;
+}
+
+const { name, label, value = '', options, required = false, hint, blankLabel, autofocus = false } = Astro.props;
+const selected = value ?? '';
+---
+
+<div>
+  <label for={name} class="block text-sm font-medium text-slate-700">{label}</label>
+  <select
+    id={name}
+    name={name}
+    required={required}
+    autofocus={autofocus}
+    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm focus:border-slate-500 focus:outline-none"
+  >
+    {blankLabel !== undefined && <option value="" selected={selected === ''}>{blankLabel}</option>}
+    {
+      options.map((option) => (
+        <option value={option.value} selected={option.value === selected}>
+          {option.label}
+        </option>
+      ))
+    }
+  </select>
+  {hint && <p class="mt-1 text-xs text-slate-500">{hint}</p>}
+</div>

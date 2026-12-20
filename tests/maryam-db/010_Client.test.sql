@@ -72,7 +72,7 @@ GO
 CREATE PROCEDURE ClientTests.[test a blank display name is rejected]
 AS
 BEGIN
-    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%CK_Client_DisplayName_NotBlank%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
+    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%Display name ''   '' is not valid: it must not be blank%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'   ';
 END;
 GO

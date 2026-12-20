@@ -1,0 +1,66 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import DetailRow from '../../../components/DetailRow.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { Client } from '../../../lib/configuration.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { clientPaths, parseId } from '../../../lib/records.ts';
+
+const clientId = parseId(Astro.params.clientId);
+let record: Client | undefined;
+let error: string | undefined;
+
+if (clientId !== undefined) {
+  const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+  const result = await client.getClient(clientId);
+  if (result.ok) record = result.value;
+  else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else if (result.error.status !== 404) error = result.error.message;
+}
+
+const notFound = clientId === undefined || (record === undefined && error === undefined);
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout title={record ? `${record.clientCode} · Clients · Maryam` : 'Client not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Client" backHref={clientPaths.list} backLabel="Back to clients" />}
+  <FormError message={error} />
+  {
+    record && (
+      <section data-record="client">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p class="text-sm text-slate-500">Client</p>
+            <h1 class="mt-1 text-2xl font-semibold tracking-tight">{record.clientCode}</h1>
+          </div>
+          <div class="flex gap-3">
+            <a
+              href={clientPaths.edit(record.clientId)}
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              Edit
+            </a>
+            <a
+              href={clientPaths.remove(record.clientId)}
+              class="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-medium text-rose-700 shadow-sm hover:bg-rose-50"
+            >
+              Delete
+            </a>
+          </div>
+        </div>
+
+        <dl class="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+          <DetailRow label="Client code" value={record.clientCode} />
+          <DetailRow label="Display name" value={record.displayName} />
+        </dl>
+
+        <a href={clientPaths.list} class="mt-6 inline-block text-sm font-medium text-slate-700 underline underline-offset-2">
+          Back to clients
+        </a>
+      </section>
+    )
+  }
+</AppLayout>

@@ -16,3 +16,16 @@ export function readDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Databa
     database: env.DB_NAME ?? 'Maryam',
   };
 }
+
+export const DEFAULT_SESSION_TTL_HOURS = 8;
+
+// Lifetime of a session in hours. Optional: defaults to 8. Any value that is not a positive number stops startup.
+export function readSessionTtlHours(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SESSION_TTL_HOURS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_SESSION_TTL_HOURS;
+  const hours = Number(raw);
+  if (!Number.isFinite(hours) || hours <= 0) {
+    throw new Error(`SESSION_TTL_HOURS must be a positive number (got "${raw}").`);
+  }
+  return hours;
+}

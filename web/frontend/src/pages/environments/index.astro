@@ -1,0 +1,65 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import FormError from '../../components/FormError.astro';
+import { isUnauthorized } from '../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
+import type { EnvironmentRecord } from '../../lib/configuration.ts';
+import { loginLocation } from '../../lib/next-path.ts';
+import { bySortOrder } from '../../lib/options.ts';
+import { environmentPaths } from '../../lib/records.ts';
+
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+const result = await client.listEnvironments();
+if (!result.ok && isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+
+const environments: EnvironmentRecord[] | undefined = result.ok ? bySortOrder(result.value) : undefined;
+const error = result.ok ? undefined : result.error.message;
+---
+
+<AppLayout title="Environments · Maryam" wide>
+  <h1 class="text-2xl font-semibold tracking-tight">Environments</h1>
+  <p class="mt-2 text-sm text-slate-600">
+    Environments are recorded with the database. They can be renamed or reordered here, but not created or deleted.
+  </p>
+
+  <FormError message={error} />
+
+  {
+    environments &&
+      (environments.length === 0 ? (
+        <p class="mt-6 text-slate-600" data-empty>
+          No environments recorded yet.
+        </p>
+      ) : (
+        <div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table class="min-w-full divide-y divide-slate-200 text-sm">
+            <thead class="bg-slate-50 text-left text-slate-600">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-medium">Code</th>
+                <th scope="col" class="px-4 py-3 font-medium">Name</th>
+                <th scope="col" class="px-4 py-3 font-medium">Sort order</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {environments.map((record) => (
+                <tr data-environment-code={record.environmentCode}>
+                  <td class="px-4 py-3 font-medium text-slate-900">{record.environmentCode}</td>
+                  <td class="px-4 py-3 text-slate-700">{record.environmentName}</td>
+                  <td class="px-4 py-3 text-slate-700">{record.sortOrder}</td>
+                  <td class="px-4 py-3 text-right">
+                    <a
+                      href={environmentPaths.edit(record.environmentCode)}
+                      class="font-medium text-slate-900 underline underline-offset-2"
+                    >
+                      Edit
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))
+  }
+</AppLayout>

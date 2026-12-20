@@ -80,7 +80,7 @@ AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
 
-    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%CK_Connection_AuthenticationMethod%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
+    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%Authentication method ''Magic'' is unknown%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'A', @ServerName = N's', @AuthenticationMethod = 'Magic';
 END;
 GO

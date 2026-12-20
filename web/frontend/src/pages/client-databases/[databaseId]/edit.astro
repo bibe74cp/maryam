@@ -1,0 +1,104 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import SelectField from '../../../components/SelectField.astro';
+import TextField from '../../../components/TextField.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { EnvironmentRecord } from '../../../lib/configuration.ts';
+import {
+  clientDatabaseChange,
+  clientDatabaseFormFromRecord,
+  clientDatabaseFormFromRequest,
+  type ClientDatabaseFormValues,
+} from '../../../lib/crud-forms.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { databaseRoleOptions, environmentOptions } from '../../../lib/options.ts';
+import { clientDatabasePaths, parseId } from '../../../lib/records.ts';
+
+const databaseId = parseId(Astro.params.databaseId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let values: ClientDatabaseFormValues | undefined;
+let error: string | undefined;
+let notFound = databaseId === undefined;
+
+if (databaseId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    values = clientDatabaseFormFromRequest(form);
+    const result = await client.updateClientDatabase(databaseId, clientDatabaseChange(values));
+    if (result.ok) return Astro.redirect(clientDatabasePaths.detail(databaseId), 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  } else {
+    const result = await client.getClientDatabase(databaseId);
+    if (result.ok) values = clientDatabaseFormFromRecord(result.value);
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+}
+
+let environments: EnvironmentRecord[] = [];
+const environmentList = await client.listEnvironments();
+if (environmentList.ok) environments = environmentList.value;
+else if (isUnauthorized(environmentList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+else error ??= environmentList.error.message;
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout
+  title={!notFound && values ? `Edit ${values.databaseName} · Client databases · Maryam` : 'Client database not found · Maryam'}
+>
+  {notFound && <NotFoundPanel what="Client database" backHref={clientDatabasePaths.list} backLabel="Back to client databases" />}
+  <FormError message={error} />
+  {
+    values && !notFound && databaseId !== undefined && (
+      <section>
+        <h1 class="text-2xl font-semibold tracking-tight">Edit client database</h1>
+        <p class="mt-2 text-sm text-slate-600">
+          Change the name, role or environment. The client of a database cannot be changed.
+        </p>
+
+        <form method="post" action={clientDatabasePaths.edit(databaseId)} class="mt-6 space-y-4">
+          <input type="hidden" name="clientCode" value={values.clientCode} />
+          <div>
+            <p class="text-sm font-medium text-slate-700">Client</p>
+            <p class="mt-1 text-slate-900" data-client-code>{values.clientCode}</p>
+          </div>
+          <TextField name="databaseName" label="Database name" value={values.databaseName} required autofocus />
+          <SelectField
+            name="databaseRole"
+            label="Database role"
+            value={values.databaseRole}
+            options={databaseRoleOptions()}
+            required
+          />
+          <SelectField
+            name="environmentCode"
+            label="Environment"
+            value={values.environmentCode}
+            options={environmentOptions(environments)}
+            blankLabel="None (common Landing database)"
+            hint="A warehouse needs an environment; a common Landing database has none."
+          />
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+              Save changes
+            </button>
+            <a
+              href={clientDatabasePaths.detail(databaseId)}
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              Cancel
+            </a>
+          </div>
+        </form>
+      </section>
+    )
+  }
+</AppLayout>

@@ -2,14 +2,14 @@ import sql from 'mssql';
 import type { DatabaseConfig } from './config.js';
 
 export type DatabaseCheck = () => Promise<void>;
+export type DatabasePool = () => Promise<sql.ConnectionPool>;
 
-// Builds the check behind /health: it runs SELECT 1 on the Maryam database.
 // The pool is created on first use, so the backend starts even when the database is down, and a failed connection
-// is forgotten so that the next check tries again.
-export function createDatabaseCheck(config: DatabaseConfig): DatabaseCheck {
+// is forgotten so that the next call tries again.
+export function createDatabasePool(config: DatabaseConfig): DatabasePool {
   let pool: Promise<sql.ConnectionPool> | undefined;
 
-  const connect = () => {
+  return () => {
     pool ??= new sql.ConnectionPool({
       server: config.host,
       port: config.port,
@@ -28,7 +28,11 @@ export function createDatabaseCheck(config: DatabaseConfig): DatabaseCheck {
       });
     return pool;
   };
+}
 
+// Builds the check behind /health: it runs SELECT 1 on the Maryam database.
+export function createDatabaseCheck(config: DatabaseConfig): DatabaseCheck {
+  const connect = createDatabasePool(config);
   return async () => {
     const connection = await connect();
     await connection.request().query('SELECT 1 AS up');

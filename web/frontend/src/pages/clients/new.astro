@@ -1,0 +1,54 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import FormError from '../../components/FormError.astro';
+import TextField from '../../components/TextField.astro';
+import { isUnauthorized } from '../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
+import { clientFormFromRequest, clientInput, emptyClientForm } from '../../lib/crud-forms.ts';
+import { loginLocation } from '../../lib/next-path.ts';
+import { clientPaths } from '../../lib/records.ts';
+
+let values = emptyClientForm();
+let error: string | undefined;
+
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  values = clientFormFromRequest(form);
+
+  const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+  const result = await client.createClient(clientInput(values));
+  if (result.ok) return Astro.redirect(clientPaths.detail(result.value.clientId), 303);
+  if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  error = result.error.message;
+}
+---
+
+<AppLayout title="New client · Maryam">
+  <h1 class="text-2xl font-semibold tracking-tight">New client</h1>
+  <p class="mt-2 text-sm text-slate-600">A client is one customer whose servers, databases and connections are recorded.</p>
+
+  <FormError message={error} />
+
+  <form method="post" action="/clients/new" class="mt-6 space-y-4">
+    <TextField
+      name="clientCode"
+      label="Client code"
+      value={values.clientCode}
+      required
+      autofocus
+      hint="Letters, digits and underscore, starting with a letter or underscore."
+    />
+    <TextField name="displayName" label="Display name" value={values.displayName} required />
+    <div class="flex flex-wrap items-center gap-3 pt-2">
+      <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+        Create client
+      </button>
+      <a
+        href={clientPaths.list}
+        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+      >
+        Cancel
+      </a>
+    </div>
+  </form>
+</AppLayout>

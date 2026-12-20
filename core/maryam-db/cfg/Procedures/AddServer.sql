@@ -15,6 +15,12 @@ BEGIN
         THROW 51010, @Message, 1;
     END;
 
+    IF @ServerName IS NULL OR LEN(LTRIM(RTRIM(@ServerName))) = 0
+    BEGIN
+        SET @Message = N'Server name ''' + ISNULL(@ServerName, N'') + N''' is not valid: it must not be blank.';
+        THROW 51013, @Message, 1;
+    END;
+
     BEGIN TRY
         INSERT INTO [cfg].[Server] ([ClientId], [ServerName]) VALUES (@ClientId, @ServerName);
     END TRY

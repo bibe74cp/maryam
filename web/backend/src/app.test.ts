@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildApp } from './app.js';
+import type { AuthStore } from './auth.js';
+import type { ConfigurationStore } from './configuration.js';
 import type { DatabaseCheck } from './database.js';
 
 const secret = 'Sup3r-Secret!';
 
+const noAuthStore: AuthStore = {
+  async findUserForSignIn() {
+    return undefined;
+  },
+  async createSession() {},
+  async findSession() {
+    return undefined;
+  },
+  async deleteSession() {},
+  async deleteExpiredSessions() {},
+};
+
+// These tests never call a configuration route, so the store is never used.
+const noConfigurationStore = {} as ConfigurationStore;
+
 function appWith(checkDatabase: DatabaseCheck, databaseTimeoutMs = 3000) {
-  return buildApp({ checkDatabase, databaseTimeoutMs, logger: false });
+  return buildApp({ checkDatabase, authStore: noAuthStore, configurationStore: noConfigurationStore, databaseTimeoutMs, logger: false });
 }
 
 test('health is 200 with the service and the database up', async () => {

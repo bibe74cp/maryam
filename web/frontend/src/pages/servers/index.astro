@@ -1,0 +1,68 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import FormError from '../../components/FormError.astro';
+import { isUnauthorized } from '../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
+import type { ServerRecord } from '../../lib/configuration.ts';
+import { loginLocation } from '../../lib/next-path.ts';
+import { serverPaths } from '../../lib/records.ts';
+
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+const result = await client.listServers();
+if (!result.ok && isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+
+const servers: ServerRecord[] | undefined = result.ok ? result.value : undefined;
+const error = result.ok ? undefined : result.error.message;
+---
+
+<AppLayout title="Servers · Maryam" wide>
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <h1 class="text-2xl font-semibold tracking-tight">Servers</h1>
+    <a
+      href="/servers/new"
+      class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-700"
+    >
+      New server
+    </a>
+  </div>
+  <p class="mt-2 text-sm text-slate-600">Each client has at most one recorded server; a server is identified by its client.</p>
+
+  <FormError message={error} />
+
+  {
+    servers &&
+      (servers.length === 0 ? (
+        <p class="mt-6 text-slate-600" data-empty>
+          No servers recorded yet. Use “New server” to record the server of a client.
+        </p>
+      ) : (
+        <div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table class="min-w-full divide-y divide-slate-200 text-sm">
+            <thead class="bg-slate-50 text-left text-slate-600">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-medium">Client</th>
+                <th scope="col" class="px-4 py-3 font-medium">Server name</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {servers.map((record) => (
+                <tr data-server-client-id={record.clientId}>
+                  <td class="px-4 py-3 font-medium text-slate-900">{record.clientCode}</td>
+                  <td class="px-4 py-3 text-slate-700">{record.serverName}</td>
+                  <td class="px-4 py-3 text-right">
+                    <a
+                      href={serverPaths.detail(record.clientId)}
+                      class="font-medium text-slate-900 underline underline-offset-2"
+                    >
+                      Open
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))
+  }
+</AppLayout>

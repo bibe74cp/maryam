@@ -1,0 +1,15 @@
+---
+interface Props {
+  label: string;
+  value?: string | null;
+  empty?: string;
+}
+
+const { label, value, empty = '—' } = Astro.props;
+const shown = value === null || value === undefined || value === '' ? empty : value;
+---
+
+<div class="grid grid-cols-3 gap-4 py-3">
+  <dt class="text-sm text-slate-500">{label}</dt>
+  <dd class="col-span-2 text-slate-900">{shown}</dd>
+</div>

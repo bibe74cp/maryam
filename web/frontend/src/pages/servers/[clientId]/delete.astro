@@ -1,0 +1,67 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import ConfirmDeleteForm from '../../../components/ConfirmDeleteForm.astro';
+import DetailRow from '../../../components/DetailRow.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { ServerRecord } from '../../../lib/configuration.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { parseId, serverPaths } from '../../../lib/records.ts';
+
+const clientId = parseId(Astro.params.clientId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let record: ServerRecord | undefined;
+let error: string | undefined;
+let notFound = clientId === undefined;
+
+if (clientId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const result = await client.deleteServer(clientId);
+    if (result.ok) return Astro.redirect(serverPaths.list, 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+
+  // The confirmation page names the record; after a refused deletion it shows why nothing was removed.
+  if (!notFound) {
+    const current = await client.getServer(clientId);
+    if (current.ok) record = current.value;
+    else if (isUnauthorized(current.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (current.error.status === 404) notFound = true;
+    else error ??= current.error.message;
+  }
+}
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout title={record ? `Delete ${record.serverName} · Servers · Maryam` : 'Server not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Server" backHref={serverPaths.list} backLabel="Back to servers" />}
+  <FormError message={error} />
+  {
+    record && !notFound && clientId !== undefined && (
+      <section data-delete="server">
+        <h1 class="text-2xl font-semibold tracking-tight">Delete server</h1>
+        <p class="mt-2 text-slate-600">
+          A server can be deleted only when its client has no recorded databases or connections. This cannot be undone.
+        </p>
+
+        <dl class="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+          <DetailRow label="Client code" value={record.clientCode} />
+          <DetailRow label="Server name" value={record.serverName} />
+        </dl>
+
+        <ConfirmDeleteForm
+          action={serverPaths.remove(clientId)}
+          cancelHref={serverPaths.detail(clientId)}
+          cancelLabel="Cancel"
+          confirmLabel="Delete server"
+        />
+      </section>
+    )
+  }
+</AppLayout>

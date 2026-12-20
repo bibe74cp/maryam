@@ -5,7 +5,8 @@ CREATE PROCEDURE [cfg].[AddDatabase]
     @ClientCode      VARCHAR (30),
     @DatabaseName    NVARCHAR (128),
     @DatabaseRole    VARCHAR (15),
-    @EnvironmentCode VARCHAR (4) = NULL
+    @EnvironmentCode VARCHAR (4) = NULL,
+    @DatabaseId      INT = NULL OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -27,7 +28,13 @@ BEGIN
         THROW 51031, @Message, 1;
     END;
 
-    IF @DatabaseRole NOT IN ('WAREHOUSE', 'COMMON_LANDING')
+    IF @DatabaseName IS NULL OR LEN(LTRIM(RTRIM(@DatabaseName))) = 0
+    BEGIN
+        SET @Message = N'Database name ''' + ISNULL(@DatabaseName, N'') + N''' is not valid: it must not be blank.';
+        THROW 51038, @Message, 1;
+    END;
+
+    IF @DatabaseRole IS NULL OR @DatabaseRole NOT IN ('WAREHOUSE', 'COMMON_LANDING')
     BEGIN
         SET @Message = N'Database role ''' + ISNULL(@DatabaseRole, N'NULL') + N''' is unknown. Use WAREHOUSE or COMMON_LANDING.';
         THROW 51032, @Message, 1;
@@ -53,6 +60,8 @@ BEGIN
     BEGIN TRY
         INSERT INTO [cfg].[ClientDatabase] ([ClientId], [DatabaseName], [DatabaseRole], [EnvironmentCode])
         VALUES (@ClientId, @DatabaseName, @DatabaseRole, @EnvironmentCode);
+
+        SET @DatabaseId = SCOPE_IDENTITY();
     END TRY
     BEGIN CATCH
         DECLARE @Error NVARCHAR (2048) = ERROR_MESSAGE();

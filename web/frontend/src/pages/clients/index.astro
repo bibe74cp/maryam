@@ -1,0 +1,67 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+import FormError from '../../components/FormError.astro';
+import { isUnauthorized } from '../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
+import type { Client } from '../../lib/configuration.ts';
+import { loginLocation } from '../../lib/next-path.ts';
+import { clientPaths } from '../../lib/records.ts';
+
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+const result = await client.listClients();
+if (!result.ok && isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+
+const clients: Client[] | undefined = result.ok ? result.value : undefined;
+const error = result.ok ? undefined : result.error.message;
+---
+
+<AppLayout title="Clients · Maryam" wide>
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <h1 class="text-2xl font-semibold tracking-tight">Clients</h1>
+    <a
+      href="/clients/new"
+      class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-700"
+    >
+      New client
+    </a>
+  </div>
+
+  <FormError message={error} />
+
+  {
+    clients &&
+      (clients.length === 0 ? (
+        <p class="mt-6 text-slate-600" data-empty>
+          No clients recorded yet. Use “New client” to add the first one.
+        </p>
+      ) : (
+        <div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table class="min-w-full divide-y divide-slate-200 text-sm">
+            <thead class="bg-slate-50 text-left text-slate-600">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-medium">Client code</th>
+                <th scope="col" class="px-4 py-3 font-medium">Display name</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              {clients.map((record) => (
+                <tr data-client-id={record.clientId}>
+                  <td class="px-4 py-3 font-medium text-slate-900">{record.clientCode}</td>
+                  <td class="px-4 py-3 text-slate-700">{record.displayName}</td>
+                  <td class="px-4 py-3 text-right">
+                    <a
+                      href={clientPaths.detail(record.clientId)}
+                      class="font-medium text-slate-900 underline underline-offset-2"
+                    >
+                      Open
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))
+  }
+</AppLayout>

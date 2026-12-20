@@ -1,0 +1,69 @@
+---
+interface Suggestion {
+  value: string;
+  label: string;
+}
+
+interface Props {
+  name: string;
+  label: string;
+  value?: string | null;
+  required?: boolean;
+  hint?: string;
+  autofocus?: boolean;
+  type?: 'text' | 'number';
+  autocomplete?: string;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  suggestions?: Suggestion[];
+}
+
+const {
+  name,
+  label,
+  value = '',
+  required = false,
+  hint,
+  autofocus = false,
+  type = 'text',
+  autocomplete,
+  placeholder,
+  min,
+  max,
+  step,
+  suggestions,
+} = Astro.props;
+
+const suggestionsId = suggestions && suggestions.length > 0 ? `${name}-suggestions` : undefined;
+---
+
+<div>
+  <label for={name} class="block text-sm font-medium text-slate-700">{label}</label>
+  <input
+    id={name}
+    name={name}
+    type={type}
+    value={value ?? ''}
+    required={required}
+    autofocus={autofocus}
+    autocomplete={autocomplete}
+    placeholder={placeholder}
+    min={min}
+    max={max}
+    step={step}
+    list={suggestionsId}
+    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm focus:border-slate-500 focus:outline-none"
+  />
+  {
+    suggestionsId && suggestions && (
+      <datalist id={suggestionsId}>
+        {suggestions.map((option) => (
+          <option value={option.value}>{option.label}</option>
+        ))}
+      </datalist>
+    )
+  }
+  {hint && <p class="mt-1 text-xs text-slate-500">{hint}</p>}
+</div>

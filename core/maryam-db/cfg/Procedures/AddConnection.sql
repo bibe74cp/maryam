@@ -20,6 +20,18 @@ BEGIN
         THROW 51020, @Message, 1;
     END;
 
+    IF @ConnectionName IS NULL OR LEN(LTRIM(RTRIM(@ConnectionName))) = 0
+    BEGIN
+        SET @Message = N'Connection name ''' + ISNULL(@ConnectionName, N'') + N''' is not valid: it must not be blank.';
+        THROW 51026, @Message, 1;
+    END;
+
+    IF @ServerName IS NULL OR LEN(LTRIM(RTRIM(@ServerName))) = 0
+    BEGIN
+        SET @Message = N'Server name ''' + ISNULL(@ServerName, N'') + N''' is not valid: it must not be blank.';
+        THROW 51024, @Message, 1;
+    END;
+
     BEGIN TRY
         INSERT INTO [cfg].[Connection] ([ClientId], [ConnectionName], [ServerName], [DatabaseName], [AuthenticationMethod], [CredentialRef])
         VALUES (@ClientId, @ConnectionName, @ServerName, @DatabaseName, @AuthenticationMethod, @CredentialRef);
@@ -48,6 +60,13 @@ BEGIN
             SET @Message = N'Connection ''' + @ConnectionName
                 + N''' needs a credential reference when its authentication method is Secret, and must have none otherwise.';
             THROW 51023, @Message, 1;
+        END;
+
+        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_AuthenticationMethod%'
+        BEGIN
+            SET @Message = N'Authentication method ''' + ISNULL(@AuthenticationMethod, N'NULL')
+                + N''' is unknown. Use Secret, ManagedIdentity or Integrated.';
+            THROW 51025, @Message, 1;
         END;
 
         THROW;

@@ -1,0 +1,59 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import DetailRow from '../../../components/DetailRow.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { EnvironmentRecord } from '../../../lib/configuration.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { environmentPaths } from '../../../lib/records.ts';
+
+const code = Astro.params.code ?? '';
+let record: EnvironmentRecord | undefined;
+let error: string | undefined;
+
+if (code.length > 0) {
+  const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+  const result = await client.getEnvironment(code);
+  if (result.ok) record = result.value;
+  else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else if (result.error.status !== 404) error = result.error.message;
+}
+
+const notFound = code.length === 0 || (record === undefined && error === undefined);
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout title={record ? `${record.environmentName} · Environments · Maryam` : 'Environment not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Environment" backHref={environmentPaths.list} backLabel="Back to environments" />}
+  <FormError message={error} />
+  {
+    record && (
+      <section data-record="environment">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p class="text-sm text-slate-500">Environment</p>
+            <h1 class="mt-1 text-2xl font-semibold tracking-tight">{record.environmentName}</h1>
+          </div>
+          <a
+            href={environmentPaths.edit(record.environmentCode)}
+            class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            Edit
+          </a>
+        </div>
+
+        <dl class="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+          <DetailRow label="Code" value={record.environmentCode} />
+          <DetailRow label="Name" value={record.environmentName} />
+          <DetailRow label="Sort order" value={String(record.sortOrder)} />
+        </dl>
+
+        <a href={environmentPaths.list} class="mt-6 inline-block text-sm font-medium text-slate-700 underline underline-offset-2">
+          Back to environments
+        </a>
+      </section>
+    )
+  }
+</AppLayout>

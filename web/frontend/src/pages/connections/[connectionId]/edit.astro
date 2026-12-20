@@ -1,0 +1,120 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import SelectField from '../../../components/SelectField.astro';
+import TextField from '../../../components/TextField.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type { ServerRecord } from '../../../lib/configuration.ts';
+import {
+  connectionChange,
+  connectionFormFromRecord,
+  connectionFormFromRequest,
+  type ConnectionFormValues,
+  withoutCredentialRef,
+} from '../../../lib/crud-forms.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { authenticationMethodOptions, serverSuggestions } from '../../../lib/options.ts';
+import { connectionPaths, parseId } from '../../../lib/records.ts';
+
+const connectionId = parseId(Astro.params.connectionId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+
+let values: ConnectionFormValues | undefined;
+let error: string | undefined;
+let notFound = connectionId === undefined;
+
+if (connectionId !== undefined) {
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    values = connectionFormFromRequest(form);
+    const result = await client.updateConnection(connectionId, connectionChange(values));
+    if (result.ok) return Astro.redirect(connectionPaths.detail(connectionId), 303);
+    if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    if (result.error.status === 404) notFound = true;
+    else {
+      error = result.error.message;
+      values = withoutCredentialRef(values);
+    }
+  } else {
+    const result = await client.getConnection(connectionId);
+    if (result.ok) values = connectionFormFromRecord(result.value);
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status === 404) notFound = true;
+    else error = result.error.message;
+  }
+}
+
+let servers: ServerRecord[] = [];
+const serverList = await client.listServers();
+if (serverList.ok) servers = serverList.value;
+else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+else error ??= serverList.error.message;
+
+if (notFound) Astro.response.status = 404;
+---
+
+<AppLayout
+  title={!notFound && values ? `Edit ${values.connectionName} · Connections · Maryam` : 'Connection not found · Maryam'}
+>
+  {notFound && <NotFoundPanel what="Connection" backHref={connectionPaths.list} backLabel="Back to connections" />}
+  <FormError message={error} />
+  {
+    values && !notFound && connectionId !== undefined && (
+      <section>
+        <h1 class="text-2xl font-semibold tracking-tight">Edit connection</h1>
+        <p class="mt-2 text-sm text-slate-600">
+          Change the name, server, database or authentication. The client of a connection cannot be changed.
+        </p>
+
+        <form method="post" action={connectionPaths.edit(connectionId)} class="mt-6 space-y-4">
+          <input type="hidden" name="clientCode" value={values.clientCode} />
+          <div>
+            <p class="text-sm font-medium text-slate-700">Client</p>
+            <p class="mt-1 text-slate-900" data-client-code>{values.clientCode}</p>
+          </div>
+          <TextField name="connectionName" label="Connection name" value={values.connectionName} required autofocus />
+          <TextField
+            name="serverName"
+            label="Server name"
+            value={values.serverName}
+            required
+            suggestions={serverSuggestions(servers)}
+            hint="Type a server name or pick one recorded for a client."
+          />
+          <TextField
+            name="databaseName"
+            label="Database name"
+            value={values.databaseName}
+            hint="Optional. Leave empty to connect to the server without naming a database."
+          />
+          <SelectField
+            name="authenticationMethod"
+            label="Authentication method"
+            value={values.authenticationMethod}
+            options={authenticationMethodOptions()}
+            required
+          />
+          <TextField
+            name="credentialRef"
+            label="Credential reference"
+            value={values.credentialRef}
+            hint="Only for Secret authentication: a reference such as keyvault://vault-name/secret-name. Never enter the secret itself."
+          />
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+              Save changes
+            </button>
+            <a
+              href={connectionPaths.detail(connectionId)}
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              Cancel
+            </a>
+          </div>
+        </form>
+      </section>
+    )
+  }
+</AppLayout>

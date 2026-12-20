@@ -1,8 +1,9 @@
 ---
-import Layout from '../layouts/Layout.astro';
+import AppLayout from '../layouts/AppLayout.astro';
 import { getBackendStatus, type PartState } from '../lib/backend.ts';
+import { backendBaseUrl } from '../lib/backend-client.ts';
 
-const status = await getBackendStatus(process.env.BACKEND_URL ?? 'http://localhost:3000');
+const status = await getBackendStatus(backendBaseUrl());
 
 const rows: { name: string; state: PartState }[] = [
   { name: 'Backend', state: status.backend },
@@ -17,7 +18,7 @@ const badge: Record<PartState, string> = {
 };
 ---
 
-<Layout title="Maryam">
+<AppLayout title="Maryam">
   <h1 class="text-4xl font-semibold tracking-tight">Maryam</h1>
   <p class="mt-2 text-slate-600">Build, deploy and maintain data warehouse and data integration projects.</p>
 
@@ -34,4 +35,4 @@ const badge: Record<PartState, string> = {
       }
     </ul>
   </section>
-</Layout>
+</AppLayout>
