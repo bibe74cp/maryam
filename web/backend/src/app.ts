@@ -3,12 +3,18 @@ import { registerAuth, type AuthStore } from './auth.js';
 import { DEFAULT_SESSION_TTL_HOURS } from './config.js';
 import { registerConfigurationRoutes } from './configuration-routes.js';
 import type { ConfigurationStore } from './configuration.js';
+import { registerConnectionTestRoutes } from './connection-test-routes.js';
+import { createConnectionTester, type ConnectionTester } from './connection-test/tester.js';
 import type { DatabaseCheck } from './database.js';
+import { PendingTestResults } from './pending-test-results.js';
 
 export interface AppOptions {
   checkDatabase: DatabaseCheck;
   authStore: AuthStore;
   configurationStore: ConfigurationStore;
+  // Opens real connections to client databases; tests pass a fake.
+  connectionTester?: ConnectionTester;
+  pendingTestResults?: PendingTestResults;
   // How long the database may take to answer before it counts as down.
   databaseTimeoutMs?: number;
   // Lifetime of a session in hours; see config.ts. Defaults to 8.
@@ -35,6 +41,8 @@ export function buildApp({
   databaseTimeoutMs = 3000,
   sessionTtlHours = DEFAULT_SESSION_TTL_HOURS,
   logger = true,
+  connectionTester = createConnectionTester(),
+  pendingTestResults = new PendingTestResults(),
 }: AppOptions) {
   const app = Fastify({ logger });
 
@@ -63,7 +71,8 @@ export function buildApp({
   });
 
   registerAuth(app, { store: authStore, sessionTtlHours });
-  registerConfigurationRoutes(app, configurationStore);
+  registerConfigurationRoutes(app, configurationStore, { pendingTestResults });
+  registerConnectionTestRoutes(app, { store: configurationStore, tester: connectionTester, pendingTestResults });
 
   // 200 when the service and the database are up, 503 when the database does not answer.
   // The reason goes to the server log only: the body never carries credentials or connection details.

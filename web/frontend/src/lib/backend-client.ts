@@ -13,6 +13,9 @@ import type {
   ServerChange,
   ServerInput,
   ServerRecord,
+  SavedTestResult,
+  TestCredentialFields,
+  UnsavedTestResult,
 } from './configuration.ts';
 import { forwardSessionCookie } from './cookies.ts';
 import type { SignedInUser } from './user.ts';
@@ -57,6 +60,10 @@ export interface BackendClient {
   createConnection(input: ConnectionInput): Promise<ApiResult<ConnectionRecord>>;
   updateConnection(connectionId: number, input: ConnectionChange): Promise<ApiResult<ConnectionRecord>>;
   deleteConnection(connectionId: number): Promise<ApiResult<{ ok: true }>>;
+  // Tests values that have not been saved: nothing is stored. The credential is sent once and never kept.
+  testUnsavedConnection(input: ConnectionInput, credential: TestCredentialFields): Promise<ApiResult<UnsavedTestResult>>;
+  // Tests a saved connection; the backend stores the outcome as its latest test.
+  testSavedConnection(connectionId: number, credential: TestCredentialFields): Promise<ApiResult<SavedTestResult>>;
 
   listEnvironments(): Promise<ApiResult<EnvironmentRecord[]>>;
   getEnvironment(environmentCode: string): Promise<ApiResult<EnvironmentRecord>>;
@@ -65,6 +72,9 @@ export interface BackendClient {
 
 // The client the SSR pages use to call the backend. Every request forwards the visitor's session cookie and
 // nothing else; the browser never calls the backend directly.
+// A connection test may take up to 25 seconds in the backend before it answers Timeout itself.
+export const CONNECTION_TEST_TIMEOUT_MS = 35_000;
+
 export function createBackendClient(
   baseUrl: string,
   cookieHeader: string | null | undefined,
@@ -78,11 +88,11 @@ export function createBackendClient(
   }
 
   // Returns undefined when the backend cannot be reached; the caller turns that into a failure.
-  async function send(path: string, init: RequestInit, includeCookie: boolean): Promise<Response | undefined> {
+  async function send(path: string, init: RequestInit, includeCookie: boolean, limitMs = timeoutMs): Promise<Response | undefined> {
     const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
     if (includeCookie && sessionCookie) headers.cookie = sessionCookie;
     try {
-      return await fetchImpl(url(path), { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+      return await fetchImpl(url(path), { ...init, headers, signal: AbortSignal.timeout(limitMs) });
     } catch {
       return undefined;
     }
@@ -103,13 +113,13 @@ export function createBackendClient(
     return typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [];
   }
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
+  async function request<T>(method: string, path: string, body?: unknown, limitMs = timeoutMs): Promise<ApiResult<T>> {
     const init: RequestInit = { method };
     if (body !== undefined) {
       init.headers = { 'content-type': 'application/json' };
       init.body = JSON.stringify(body);
     }
-    const response = await send(path, init, true);
+    const response = await send(path, init, true, limitMs);
     if (!response) return { ok: false, error: { status: 0, message: REQUEST_FAILED_MESSAGE } };
     const parsed = await readJson(response);
     if (response.ok) return { ok: true, value: parsed as T };
@@ -165,6 +175,10 @@ export function createBackendClient(
     createConnection: (input) => request<ConnectionRecord>('POST', '/api/connections', input),
     updateConnection: (connectionId, input) => request<ConnectionRecord>('PUT', `/api/connections/${connectionId}`, input),
     deleteConnection: (connectionId) => request<{ ok: true }>('DELETE', `/api/connections/${connectionId}`),
+    testUnsavedConnection: (input, credential) =>
+      request<UnsavedTestResult>('POST', '/api/connections/test', { ...input, ...credential }, CONNECTION_TEST_TIMEOUT_MS),
+    testSavedConnection: (connectionId, credential) =>
+      request<SavedTestResult>('POST', `/api/connections/${connectionId}/test`, { ...credential }, CONNECTION_TEST_TIMEOUT_MS),
 
     listEnvironments: () => request<EnvironmentRecord[]>('GET', '/api/environments'),
     getEnvironment: (environmentCode) =>

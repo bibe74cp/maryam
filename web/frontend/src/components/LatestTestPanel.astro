@@ -1,0 +1,44 @@
+---
+import type { ConnectionTestResult } from '../lib/configuration.ts';
+import { formatTestedTs, isTestable, latestTestSummary } from '../lib/connection-display.ts';
+import { failureCategoryLabel } from '../lib/options.ts';
+
+interface Props {
+  lastTest: ConnectionTestResult | null;
+  authenticationMethod: string;
+}
+
+const { lastTest, authenticationMethod } = Astro.props;
+const summary = latestTestSummary(lastTest);
+---
+
+<div data-latest-test={summary.state} class="rounded-xl border border-edge bg-surface px-4 py-3 shadow-sm">
+  {
+    !lastTest && (
+      <p class="text-body">
+        Not tested.{' '}
+        {isTestable(authenticationMethod)
+          ? 'This connection has not been tested since it was recorded or since how it is reached last changed.'
+          : 'Managed identity connections cannot be tested yet.'}
+      </p>
+    )
+  }
+  {
+    lastTest && lastTest.status === 'Succeeded' && (
+      <>
+        <p class="font-semibold text-body">Succeeded</p>
+        <p class="mt-1 text-sm text-body">{lastTest.message}</p>
+        <p class="mt-1 text-xs text-muted">Tested {formatTestedTs(lastTest.testedTs)}</p>
+      </>
+    )
+  }
+  {
+    lastTest && lastTest.status === 'Failed' && (
+      <>
+        <p class="font-semibold text-danger">Failed: {failureCategoryLabel(lastTest.failureCategory)}</p>
+        <p class="mt-1 text-sm text-body">{lastTest.message}</p>
+        <p class="mt-1 text-xs text-muted">Tested {formatTestedTs(lastTest.testedTs)}</p>
+      </>
+    )
+  }
+</div>

@@ -112,21 +112,33 @@ export function clientDatabaseChange(values: ClientDatabaseFormValues): ClientDa
 export interface ConnectionFormValues {
   clientCode: string;
   connectionName: string;
+  databaseEngine: string;
   serverName: string;
+  // As typed; empty means the engine's default port.
+  port: string;
   databaseName: string;
   authenticationMethod: string;
+  // The user name for Secret authentication. Not a secret.
+  loginName: string;
   // A reference such as keyvault://vault/secret, never a password or secret value.
   credentialRef: string;
+  requiresEncryption: boolean;
+  allowUntrustedCertificate: boolean;
 }
 
 export function emptyConnectionForm(): ConnectionFormValues {
   return {
     clientCode: '',
     connectionName: '',
+    databaseEngine: 'SQL Server',
     serverName: '',
+    port: '',
     databaseName: '',
-    authenticationMethod: 'Integrated',
+    authenticationMethod: 'Secret',
+    loginName: '',
     credentialRef: '',
+    requiresEncryption: true,
+    allowUntrustedCertificate: false,
   };
 }
 
@@ -134,38 +146,61 @@ export function connectionFormFromRecord(record: ConnectionRecord): ConnectionFo
   return {
     clientCode: record.clientCode,
     connectionName: record.connectionName,
+    databaseEngine: record.databaseEngine,
     serverName: record.serverName,
+    port: record.port === null ? '' : String(record.port),
     databaseName: record.databaseName ?? '',
     authenticationMethod: record.authenticationMethod,
+    loginName: record.loginName ?? '',
     credentialRef: record.credentialRef ?? '',
+    requiresEncryption: record.requiresEncryption,
+    allowUntrustedCertificate: record.allowUntrustedCertificate,
   };
+}
+
+// A checkbox is sent only when ticked; a hidden field carries "true" or "false".
+export function fieldChecked(form: FormData, name: string): boolean {
+  const value = fieldText(form, name).toLowerCase();
+  return value === 'true' || value === 'on';
 }
 
 export function connectionFormFromRequest(form: FormData): ConnectionFormValues {
   return {
     clientCode: fieldText(form, 'clientCode'),
     connectionName: fieldText(form, 'connectionName'),
+    databaseEngine: fieldText(form, 'databaseEngine'),
     serverName: fieldText(form, 'serverName'),
+    port: fieldText(form, 'port'),
     databaseName: fieldText(form, 'databaseName'),
     authenticationMethod: fieldText(form, 'authenticationMethod'),
+    loginName: fieldText(form, 'loginName'),
     credentialRef: fieldText(form, 'credentialRef'),
+    requiresEncryption: fieldChecked(form, 'requiresEncryption'),
+    allowUntrustedCertificate: fieldChecked(form, 'allowUntrustedCertificate'),
+  };
+}
+
+function emptyToNull(value: string): string | null {
+  return value === '' ? null : value;
+}
+
+export function connectionChange(values: ConnectionFormValues): ConnectionChange {
+  return {
+    connectionName: values.connectionName,
+    databaseEngine: values.databaseEngine,
+    serverName: values.serverName,
+    port: emptyToNull(values.port),
+    databaseName: emptyToNull(values.databaseName),
+    authenticationMethod: values.authenticationMethod,
+    loginName: emptyToNull(values.loginName),
+    credentialRef: emptyToNull(values.credentialRef),
+    requiresEncryption: values.requiresEncryption,
+    allowUntrustedCertificate: values.allowUntrustedCertificate,
   };
 }
 
 export function connectionInput(values: ConnectionFormValues): ConnectionInput {
-  return {
-    clientCode: values.clientCode,
-    connectionName: values.connectionName,
-    serverName: values.serverName,
-    databaseName: values.databaseName === '' ? null : values.databaseName,
-    authenticationMethod: values.authenticationMethod,
-    credentialRef: values.credentialRef === '' ? null : values.credentialRef,
-  };
-}
-
-export function connectionChange(values: ConnectionFormValues): ConnectionChange {
-  const { connectionName, serverName, databaseName, authenticationMethod, credentialRef } = connectionInput(values);
-  return { connectionName, serverName, databaseName, authenticationMethod, credentialRef };
+  return { clientCode: values.clientCode, ...connectionChange(values) };
 }
 
 // A rejected submission is shown again without the credential reference: it may have been a secret value.

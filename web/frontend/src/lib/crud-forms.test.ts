@@ -104,10 +104,15 @@ test('connection forms keep the credential reference but never hold a secret val
   assert.deepEqual(emptyConnectionForm(), {
     clientCode: '',
     connectionName: '',
+    databaseEngine: 'SQL Server',
     serverName: '',
+    port: '',
     databaseName: '',
-    authenticationMethod: 'Integrated',
+    authenticationMethod: 'Secret',
+    loginName: '',
     credentialRef: '',
+    requiresEncryption: true,
+    allowUntrustedCertificate: false,
   });
 
   const record = {
@@ -115,66 +120,93 @@ test('connection forms keep the credential reference but never hold a secret val
     clientId: 1,
     clientCode: 'acme',
     connectionName: 'crm',
-    serverName: 'sql-acme-01',
+    databaseEngine: 'PostgreSQL',
+    serverName: 'pg-acme-01',
+    port: 6432,
     databaseName: 'crm_prod',
     authenticationMethod: 'Secret',
+    loginName: 'crm_reader',
     credentialRef: 'keyvault://vault/crm',
+    requiresEncryption: true,
+    allowUntrustedCertificate: true,
+    lastTest: null,
   };
   assert.deepEqual(connectionFormFromRecord(record), {
     clientCode: 'acme',
     connectionName: 'crm',
-    serverName: 'sql-acme-01',
+    databaseEngine: 'PostgreSQL',
+    serverName: 'pg-acme-01',
+    port: '6432',
     databaseName: 'crm_prod',
     authenticationMethod: 'Secret',
+    loginName: 'crm_reader',
     credentialRef: 'keyvault://vault/crm',
+    requiresEncryption: true,
+    allowUntrustedCertificate: true,
   });
-  assert.deepEqual(
-    connectionFormFromRecord({ ...record, databaseName: null, credentialRef: null }),
-    {
-      clientCode: 'acme',
-      connectionName: 'crm',
-      serverName: 'sql-acme-01',
-      databaseName: '',
-      authenticationMethod: 'Secret',
-      credentialRef: '',
-    },
-  );
+  const integrated = connectionFormFromRecord({
+    ...record,
+    databaseEngine: 'SQL Server',
+    port: null,
+    databaseName: null,
+    authenticationMethod: 'Integrated',
+    loginName: null,
+    credentialRef: null,
+  });
+  assert.deepEqual([integrated.port, integrated.databaseName, integrated.loginName, integrated.credentialRef], ['', '', '', '']);
 
+  // A ticked checkbox is sent as "on"; an unticked one is not sent at all.
   const values = connectionFormFromRequest(
     form({
       clientCode: 'acme',
       connectionName: ' crm ',
+      databaseEngine: 'SQL Server',
       serverName: ' sql-acme-01 ',
+      port: ' ',
       databaseName: '',
       authenticationMethod: 'Integrated',
+      loginName: '',
       credentialRef: '',
+      allowUntrustedCertificate: 'on',
     }),
   );
+  assert.equal(values.requiresEncryption, false);
+  assert.equal(values.allowUntrustedCertificate, true);
   assert.deepEqual(connectionInput(values), {
     clientCode: 'acme',
     connectionName: 'crm',
+    databaseEngine: 'SQL Server',
     serverName: 'sql-acme-01',
+    port: null,
     databaseName: null,
     authenticationMethod: 'Integrated',
+    loginName: null,
     credentialRef: null,
+    requiresEncryption: false,
+    allowUntrustedCertificate: true,
   });
-  assert.deepEqual(connectionChange(values), {
+  assert.deepEqual(connectionChange({ ...values, port: '1433', loginName: 'crm_reader' }), {
     connectionName: 'crm',
+    databaseEngine: 'SQL Server',
     serverName: 'sql-acme-01',
+    port: '1433',
     databaseName: null,
     authenticationMethod: 'Integrated',
+    loginName: 'crm_reader',
     credentialRef: null,
+    requiresEncryption: false,
+    allowUntrustedCertificate: true,
   });
 
   const rejected = withoutCredentialRef({ ...values, authenticationMethod: 'Secret', credentialRef: 'hunter2' });
-  assert.deepEqual(rejected, {
-    clientCode: 'acme',
-    connectionName: 'crm',
-    serverName: 'sql-acme-01',
-    databaseName: '',
-    authenticationMethod: 'Secret',
-    credentialRef: '',
-  });
+  assert.equal(rejected.credentialRef, '');
+  assert.equal(JSON.stringify(rejected).includes('hunter2'), false);
+});
+
+test('a password field in a submitted connection form is never read', () => {
+  const values = connectionFormFromRequest(form({ connectionName: 'crm', password: 'hunter2', domain: 'CORP', windowsUserName: 'alice' }));
+  assert.equal(JSON.stringify(values).includes('hunter2'), false);
+  assert.equal('password' in values, false);
 });
 
 test('environment forms read the sort order as typed and turn only whole numbers into a number', () => {

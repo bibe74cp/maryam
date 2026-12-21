@@ -129,6 +129,24 @@ services:
     <<: *sqlserver
     profiles: ["test"]
 
+  # A PostgreSQL server only for testing connections (profile "test": "up -d" never starts it). The backend reaches it
+  # by name on the Compose network as postgres-test:5432, user postgres, password POSTGRES_TEST_PASSWORD. It has no
+  # published port and no volume, so nothing outside Docker can reach it and its data goes away with the container.
+  # Start it with "docker-compose --profile test up -d postgres-test".
+  postgres-test:
+    image: postgres:17
+    profiles: ["test"]
+    restart: "no"
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-Maryam-Dev-Postgres-1}
+    healthcheck:
+      # Healthy means the server accepts a login over TCP, not just that the process is running.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
   # One-shot: builds both SQL projects and runs the whole tSQLt suite on sqlserver-test, with the same script
   # as the LocalDB run (tests/Invoke-DbTests.ps1). Exits non-zero when any test fails.
   # Run it with "docker-compose run --rm tests"; stop the test server afterwards with "docker-compose --profile test down".

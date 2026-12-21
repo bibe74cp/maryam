@@ -2,27 +2,61 @@
 import AppLayout from '../../../layouts/AppLayout.astro';
 import DetailRow from '../../../components/DetailRow.astro';
 import FormError from '../../../components/FormError.astro';
+import LatestTestPanel from '../../../components/LatestTestPanel.astro';
 import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import PasswordField from '../../../components/PasswordField.astro';
+import TestOutcomePanel from '../../../components/TestOutcomePanel.astro';
+import TextField from '../../../components/TextField.astro';
 import { isUnauthorized } from '../../../lib/api-error.ts';
 import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
-import type { ConnectionRecord } from '../../../lib/configuration.ts';
+import type { ConnectionRecord, TestOutcome } from '../../../lib/configuration.ts';
+import { isTestable } from '../../../lib/connection-display.ts';
+import { credentialFieldsFor, testCredentialFromRequest } from '../../../lib/connection-wizard.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
+import { authenticationMethodLabel, defaultPort } from '../../../lib/options.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 
 const connectionId = parseId(Astro.params.connectionId);
 let record: ConnectionRecord | undefined;
 let error: string | undefined;
+let testError: string | undefined;
+let outcome: TestOutcome | undefined;
+let testedTs: string | undefined;
+let missing = false;
 
 if (connectionId !== undefined) {
   const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
-  const result = await client.getConnection(connectionId);
-  if (result.ok) record = result.value;
-  else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
-  else if (result.error.status !== 404) error = result.error.message;
+
+  // "Test connection" posts the credential here; it goes to the backend once and is never rendered back.
+  if (Astro.request.method === 'POST') {
+    const current = await client.getConnection(connectionId);
+    if (current.ok) {
+      const form = await Astro.request.formData();
+      const result = await client.testSavedConnection(connectionId, testCredentialFromRequest(form, current.value.authenticationMethod));
+      if (result.ok) {
+        record = result.value.connection;
+        outcome = result.value.outcome;
+        testedTs = result.value.testedTs;
+      } else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+      else if (result.error.status === 404) missing = true;
+      else testError = result.error.message;
+    } else if (isUnauthorized(current.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (current.error.status === 404) missing = true;
+    else error = current.error.message;
+  }
+
+  if (!record && !missing && error === undefined) {
+    const result = await client.getConnection(connectionId);
+    if (result.ok) record = result.value;
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status !== 404) error = result.error.message;
+  }
 }
 
 const notFound = connectionId === undefined || (record === undefined && error === undefined);
 if (notFound) Astro.response.status = 404;
+const credentialFields = record ? credentialFieldsFor(record.authenticationMethod) : [];
+const port = record ? defaultPort(record.databaseEngine) : undefined;
 ---
 
 <AppLayout title={record ? `${record.connectionName} · Connections · Maryam` : 'Connection not found · Maryam'}>
@@ -55,13 +89,59 @@ if (notFound) Astro.response.status = 404;
         <dl class="mt-6 divide-y divide-edge rounded-xl border border-edge bg-surface px-4 shadow-sm">
           <DetailRow label="Client code" value={record.clientCode} />
           <DetailRow label="Connection name" value={record.connectionName} />
+          <DetailRow label="Database engine" value={record.databaseEngine} />
           <DetailRow label="Server name" value={record.serverName} />
-          <DetailRow label="Database name" value={record.databaseName} />
-          <DetailRow label="Authentication method" value={record.authenticationMethod} />
+          <DetailRow
+            label="Port"
+            value={record.port === null ? null : String(record.port)}
+            empty={port === undefined ? 'Default' : `Default (${port})`}
+          />
+          <DetailRow
+            label="Database name"
+            value={record.databaseName}
+            empty={record.databaseEngine === 'PostgreSQL' ? 'Default (postgres)' : "Default (the login's default database)"}
+          />
+          <DetailRow label="Encryption" value={record.requiresEncryption ? 'Used' : 'Not used'} />
+          <DetailRow
+            label="Server certificate"
+            value={record.allowUntrustedCertificate ? 'Trusted without validation' : 'Validated'}
+          />
+          <DetailRow label="Authentication method" value={authenticationMethodLabel(record.authenticationMethod)} />
+          <DetailRow label="Login name" value={record.loginName} empty="Not used" />
           <DetailRow label="Credential reference" value={record.credentialRef} empty="Not used" />
         </dl>
 
-        <a href={connectionPaths.list} class="mt-6 inline-block text-sm font-medium text-body underline underline-offset-2">
+        <h2 class="mt-8 text-lg font-semibold tracking-tight">Latest test</h2>
+        <div class="mt-3">
+          <LatestTestPanel lastTest={record.lastTest} authenticationMethod={record.authenticationMethod} />
+        </div>
+
+        <h2 class="mt-8 text-lg font-semibold tracking-tight">Test connection</h2>
+        {isTestable(record.authenticationMethod) ? (
+          <form method="post" action={connectionPaths.detail(record.connectionId)} class="mt-3 space-y-4" data-test-form>
+            <p class="text-sm text-muted">
+              Connects from the Maryam backend with the values above and only reads the server version; the result
+              replaces the latest test. What you type is used for this test only: it is never stored, and you type it
+              again for every test.
+            </p>
+            <FormError message={testError} />
+            {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
+            {credentialFields.includes('windowsUserName') && (
+              <TextField name="windowsUserName" label="Windows user name" autocomplete="off" required />
+            )}
+            {credentialFields.includes('password') && <PasswordField name="password" label="Password" required />}
+            <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
+              Test connection
+            </button>
+          </form>
+        ) : (
+          <p class="mt-3 text-sm text-muted" data-not-testable>
+            Managed identity connections cannot be tested yet.
+          </p>
+        )}
+        {outcome && <TestOutcomePanel outcome={outcome} testedTs={testedTs} />}
+
+        <a href={connectionPaths.list} class="mt-8 inline-block text-sm font-medium text-body underline underline-offset-2">
           Back to connections
         </a>
       </section>

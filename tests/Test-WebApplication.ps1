@@ -58,6 +58,8 @@ function Get-FreePort {
 }
 
 $password = 'Verif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+# The password of the postgres-test container, the PostgreSQL target of the connection tests.
+$postgresPassword = 'Verif1cationPg!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $ports = @{ MSSQL_PORT = Get-FreePort; BACKEND_PORT = Get-FreePort; FRONTEND_PORT = Get-FreePort }
 $database = 'Maryam'
 $script:settingsCounter = 0
@@ -75,7 +77,7 @@ function New-Settings([hashtable] $Values) {
 }
 
 function Get-Settings([hashtable] $Override = @{}) {
-    $values = @{ MSSQL_SA_PASSWORD = $password; ACCEPT_EULA = $eula } + $ports
+    $values = @{ MSSQL_SA_PASSWORD = $password; ACCEPT_EULA = $eula; POSTGRES_TEST_PASSWORD = $postgresPassword } + $ports
     foreach ($key in $Override.Keys) { $values[$key] = $Override[$key] }
     return New-Settings $values
 }
@@ -147,7 +149,8 @@ function Get-Http {
     $handler.AllowAutoRedirect = $false
     $handler.UseCookies = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(15)
+    # A connection test may take up to 25 seconds before the backend answers Timeout itself.
+    $client.Timeout = [TimeSpan]::FromSeconds(45)
     try {
         $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method), $Url)
         $session = $Cookie
@@ -266,12 +269,81 @@ function Ensure-Stack {
 }
 
 function Reset-Stack([switch] $KeepData) {
-    $arguments = @('down', '--remove-orphans')
+    # The test profile is named so that postgres-test goes too.
+    $arguments = @('--profile', 'test', 'down', '--remove-orphans')
     if (-not $KeepData) { $arguments += '-v' }
     $null = Invoke-Compose -Arguments $arguments
     $script:stackReady = $false
+    $script:postgresReady = $false
     $script:sessions = @{}
 }
+
+$script:postgresReady = $false
+
+# Starts the PostgreSQL target of the connection tests (profile "test") and waits until it accepts logins.
+function Start-PostgresTarget {
+    if ($script:postgresReady) { return }
+    $up = Invoke-Compose -Arguments @('--profile', 'test', 'up', '-d', 'postgres-test')
+    if ($up.ExitCode -ne 0) { throw "Starting postgres-test failed:`n$($up.Output)" }
+    $null = Wait-Until {
+        $id = (Invoke-Compose -Arguments @('--profile', 'test', 'ps', '-a', '-q', 'postgres-test')).Output -split "`r?`n" |
+            Where-Object { $_ -match '^[0-9a-f]{12,}$' } | Select-Object -First 1
+        $state = Get-ContainerState $id
+        if ($state -and $state.Health -eq 'healthy') { $state }
+    } 'postgres-test to become healthy' 5
+    $script:postgresReady = $true
+}
+
+# Every page body the connection checks received, to show that no password was ever sent back.
+$script:connectionBodies = [System.Collections.Generic.List[string]]::new()
+
+# The hidden fields a wizard page carries (the step and the values of the other steps).
+function Get-HiddenFields([string] $Html) {
+    $fields = @{}
+    foreach ($m in [regex]::Matches($Html, '<input type="hidden" name="([^"]+)" value="([^"]*)"')) {
+        $fields[$m.Groups[1].Value] = [System.Net.WebUtility]::HtmlDecode($m.Groups[2].Value)
+    }
+    return $fields
+}
+
+function Get-WizardStep([string] $Html) { if ($Html -match 'data-wizard-step="(\d)"') { [int]$Matches[1] } else { 0 } }
+
+# Submits a wizard page as a browser would: the hidden fields it carries, the fields typed on it and the button.
+function Send-WizardStep($Page, [string] $Action, [hashtable] $Fields = @{}) {
+    $form = Get-HiddenFields $Page.Body
+    $form['action'] = $Action
+    foreach ($key in $Fields.Keys) { $form[$key] = $Fields[$key] }
+    $response = Send-Form 'connections/new' $form
+    $script:connectionBodies.Add($response.Body)
+    return $response
+}
+
+# Walks the wizard from step 1 to the review step with the fields of each step and returns the review page.
+function Open-WizardReview([hashtable] $Step1, [hashtable] $Step2, [hashtable] $Step3) {
+    $page = Get-Http (Get-FrontendPageUrl 'connections/new')
+    Assert-True ($page.Status -eq 200 -and (Get-WizardStep $page.Body) -eq 1) 'The wizard should open on step 1.'
+    $expected = 2
+    foreach ($fields in $Step1, $Step2, $Step3) {
+        $page = Send-WizardStep $page 'next' $fields
+        Assert-True ((Get-WizardStep $page.Body) -eq $expected) "Next should lead to step $expected, got step $(Get-WizardStep $page.Body): $(Get-Alert $page.Body)"
+        $expected++
+    }
+    return $page
+}
+
+# A password field on a page that is shown again must be empty: no value attribute at all.
+function Assert-PasswordFieldEmpty([string] $Html) {
+    foreach ($m in [regex]::Matches($Html, '<input[^>]*type="password"[^>]*>')) {
+        Assert-True ($m.Value -notmatch '\svalue=') "A password field was filled back: $($m.Value)"
+    }
+}
+
+function Get-TestOutcome([string] $Html) {
+    if ($Html -match 'data-test-outcome="(\w+)"(?: data-category="(\w+)")?') { return @{ State = $Matches[1]; Category = $Matches[2] } }
+    return @{ State = ''; Category = '' }
+}
+
+function Get-LatestTestState([string] $Html) { if ($Html -match 'data-latest-test="(\w+)"') { $Matches[1] } else { '' } }
 
 # A copy of the files the containers use, to change without touching the repository.
 function New-ProjectCopy([string] $Name) {
@@ -714,7 +786,7 @@ services:
         $null = Send-Form "clients/$clientId/delete"
     }
 
-    Test-Case 'a connection is created, viewed, edited and deleted, and a secret value is refused' {
+    Test-Case 'a connection is created through the wizard, viewed, edited and deleted, and a secret value is refused' {
         Ensure-Stack
         $clientCode = New-Code 'CXCLI'
         $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
@@ -726,24 +798,33 @@ services:
         $databaseName = New-Code 'DB'
         $connectionName = New-Code 'CX'
         $secret = 'password123'
-        $refused = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Secret'; credentialRef = $secret }
+        $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' } `
+            @{ serverName = $serverName; port = ''; databaseName = $databaseName; requiresEncryption = 'true' } `
+            @{ authenticationMethod = 'Secret'; loginName = 'reader'; credentialRef = $secret }
+        # The secret value is refused on save, shown on the step that owns it, and never sent back.
+        $refused = Send-WizardStep $review 'save'
         Assert-FormError $refused "The credential reference of connection '$connectionName' must be a reference such as keyvault://vault/secret, not a secret value."
+        Assert-True ((Get-WizardStep $refused.Body) -eq 3) 'A rejected credential reference should be shown on the authentication step.'
         Assert-True (-not $refused.Body.Contains($secret)) 'The rejected secret value must not be shown again on the form.'
         $credentialRef = 'keyvault://maryam-verify/connection'
-        $created = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Secret'; credentialRef = $credentialRef }
-        Assert-True ($created.Status -eq 303) "Creating a connection should redirect to its page, got $($created.Status)."
+        $review = Send-WizardStep $refused 'next' @{ authenticationMethod = 'Secret'; loginName = 'reader'; credentialRef = $credentialRef }
+        Assert-True ((Get-WizardStep $review.Body) -eq 4) 'The corrected values should lead to the review step.'
+        $created = Send-WizardStep $review 'save'
+        Assert-True ($created.Status -eq 303) "Saving a connection should redirect to its page, got $($created.Status): $(Get-Alert $created.Body)"
         $connectionId = if ($created.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
         Assert-True ($connectionId -ne '') "The redirect should point at the new connection, got $($created.Location)."
         $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="connection"' -and $detail.Body.Contains($connectionName)) 'The connection page should show the record.'
         Assert-True ($detail.Body.Contains($credentialRef)) 'The connection page should show the credential reference.'
+        Assert-True ((Get-LatestTestState $detail.Body) -eq 'untested') 'A connection saved without a test should say it has not been tested.'
         $list = Get-Http (Get-FrontendPageUrl 'connections')
         Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-connection-id="' + $connectionId + '"')) 'The connection should be listed.'
         $renamed = New-Code 'CX'
-        $saved = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $renamed; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'ManagedIdentity'; credentialRef = '' }
-        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/connections/$connectionId") "Saving the connection should redirect back, got $($saved.Status) $($saved.Location)."
+        $saved = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $renamed; databaseEngine = 'SQL Server'; serverName = $serverName; port = ''; databaseName = $databaseName; authenticationMethod = 'ManagedIdentity'; loginName = ''; credentialRef = ''; requiresEncryption = 'on' }
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/connections/$connectionId") "Saving the connection should redirect back, got $($saved.Status) $($saved.Location): $(Get-Alert $saved.Body)"
         $editedDetail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ($editedDetail.Body.Contains($renamed) -and $editedDetail.Body.Contains('ManagedIdentity')) 'The connection page should show the new name and authentication method.'
+        Assert-True ($editedDetail.Body -match 'data-not-testable') 'A managed identity connection page should say it cannot be tested yet.'
         $confirm = Get-Http (Get-FrontendPageUrl "connections/$connectionId/delete")
         Assert-True ($confirm.Status -eq 200 -and $confirm.Body -match 'data-delete="connection"') 'The delete page should offer deletion.'
         $deleted = Send-Form "connections/$connectionId/delete"
@@ -751,6 +832,115 @@ services:
         Assert-True ((Get-Http (Get-FrontendPageUrl 'connections')).Body -notmatch ('data-connection-id="' + $connectionId + '"')) 'The deleted connection should no longer be listed.'
         $null = Send-Form "servers/$clientId/delete"
         $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'a SQL Server connection is walked forward and back, tested before saving, and saved with the success' {
+        Ensure-Stack
+        $clientCode = New-Code 'CXSQL'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        $connectionName = New-Code 'CXS'
+        $page = Get-Http (Get-FrontendPageUrl 'connections/new')
+        $page = Send-WizardStep $page 'next' @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' }
+        # The development SQL Server as the backend container reaches it, with its self-signed certificate trusted.
+        $page = Send-WizardStep $page 'next' @{ serverName = 'sqlserver'; port = ''; databaseName = 'master'; requiresEncryption = 'true'; allowUntrustedCertificate = 'true' }
+        Assert-True ((Get-WizardStep $page.Body) -eq 3) 'Step 2 should lead to the authentication step.'
+        Assert-True ($page.Body -match 'value="Integrated"') 'SQL Server should offer integrated authentication.'
+        # Back to step 2 and forward again: every value is kept.
+        $page = Send-WizardStep $page 'back' @{ authenticationMethod = 'Secret'; loginName = 'sa'; credentialRef = 'env://MSSQL_SA_PASSWORD' }
+        Assert-True ((Get-WizardStep $page.Body) -eq 2) 'Back should return to step 2.'
+        Assert-True ($page.Body -match 'name="serverName"[^>]*value="sqlserver"') 'Going back should keep the server name.'
+        Assert-True ((Get-HiddenFields $page.Body)['loginName'] -eq 'sa') 'Going back should carry the login name of step 3.'
+        $page = Send-WizardStep $page 'back'
+        Assert-True ((Get-WizardStep $page.Body) -eq 1 -and $page.Body.Contains($connectionName)) 'Back again should return to step 1 with the name kept.'
+        $page = Send-WizardStep $page 'next' @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' }
+        $page = Send-WizardStep $page 'next' @{ serverName = 'sqlserver'; port = ''; databaseName = 'master'; requiresEncryption = 'true'; allowUntrustedCertificate = 'true' }
+        Assert-True ($page.Body -match 'name="loginName"[^>]*value="sa"') 'Forward again should show the login name typed before.'
+        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = 'sa'; credentialRef = 'env://MSSQL_SA_PASSWORD' }
+        Assert-True ((Get-WizardStep $review.Body) -eq 4) 'Step 3 should lead to the review step.'
+        Assert-True ($review.Body -match 'saved as untested') 'Before a test the review step should say the connection would be saved untested.'
+        $tested = Send-WizardStep $review 'test' @{ password = $password }
+        $outcome = Get-TestOutcome $tested.Body
+        Assert-True ($outcome.State -eq 'succeeded') "The test against the development SQL Server should succeed, got $($outcome.State) $($outcome.Category): $(Get-Alert $tested.Body)"
+        Assert-True ($tested.Body -match 'Microsoft SQL Server') 'The successful test should show the server version.'
+        Assert-True ((Get-WizardStep $tested.Body) -eq 4) 'The test should stay on the review step.'
+        Assert-PasswordFieldEmpty $tested.Body
+        $saved = Send-WizardStep $tested 'save'
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving after the test should open the connection, got $($saved.Status): $(Get-Alert $saved.Body)"
+        $connectionId = $Matches[1]
+        $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+        $script:connectionBodies.Add($detail.Body)
+        Assert-True ((Get-LatestTestState $detail.Body) -eq 'succeeded') 'The saved connection should keep the successful test as its latest result.'
+        Assert-True ($detail.Body -match 'Microsoft SQL Server') 'The detail page should show the server version of the test.'
+        $list = Get-Http (Get-FrontendPageUrl 'connections')
+        Assert-True ($list.Body -match ('data-connection-id="' + $connectionId + '"[\s\S]*?SQL Server[\s\S]*?data-latest-test="succeeded"')) 'The list should show the engine and the latest test.'
+        $null = Send-Form "connections/$connectionId/delete"
+        $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'a PostgreSQL connection is saved untested, then tested from its page with a wrong and a right password' {
+        Ensure-Stack
+        Start-PostgresTarget
+        $clientCode = New-Code 'CXPG'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        $connectionName = New-Code 'CXP'
+        $page = Get-Http (Get-FrontendPageUrl 'connections/new')
+        $page = Send-WizardStep $page 'next' @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'PostgreSQL' }
+        $page = Send-WizardStep $page 'next' @{ serverName = 'postgres-test'; port = ''; databaseName = '' }
+        Assert-True ((Get-WizardStep $page.Body) -eq 3) 'Step 2 should lead to the authentication step.'
+        Assert-True ($page.Body -notmatch 'value="Integrated"' -and $page.Body -match 'value="ManagedIdentity"') 'PostgreSQL should offer only Secret and ManagedIdentity.'
+        # A rule error from the backend is shown on the step that owns the value: a Secret connection needs a login name.
+        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = ''; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
+        $refused = Send-WizardStep $review 'save'
+        Assert-True ((Get-WizardStep $refused.Body) -eq 3) 'A missing login name should be shown on the authentication step.'
+        Assert-FormError $refused "Connection '$connectionName' needs a login name"
+        $review = Send-WizardStep $refused 'next' @{ authenticationMethod = 'Secret'; loginName = 'postgres'; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
+        $saved = Send-WizardStep $review 'save'
+        Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving untested should open the connection, got $($saved.Status): $(Get-Alert $saved.Body)"
+        $connectionId = $Matches[1]
+        $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+        Assert-True ((Get-LatestTestState $detail.Body) -eq 'untested') 'A connection saved without a test should be untested.'
+
+        $wrongPassword = 'Wrong-Pg-Pa55-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+        $failed = Send-Form "connections/$connectionId" @{ password = $wrongPassword }
+        $script:connectionBodies.Add($failed.Body)
+        $outcome = Get-TestOutcome $failed.Body
+        Assert-True ($outcome.State -eq 'failed' -and $outcome.Category -eq 'LoginFailed') "A wrong password should fail with LoginFailed, got $($outcome.State) $($outcome.Category)."
+        Assert-True ((Get-LatestTestState $failed.Body) -eq 'failed') 'The failed test should become the latest result.'
+        Assert-True (-not $failed.Body.Contains($wrongPassword)) 'The wrong password must not be shown again.'
+        Assert-PasswordFieldEmpty $failed.Body
+
+        $succeeded = Send-Form "connections/$connectionId" @{ password = $postgresPassword }
+        $script:connectionBodies.Add($succeeded.Body)
+        Assert-True ((Get-TestOutcome $succeeded.Body).State -eq 'succeeded') "The right password should succeed, got $((Get-TestOutcome $succeeded.Body).State): $(Get-Alert $succeeded.Body)"
+        Assert-True ($succeeded.Body -match 'PostgreSQL 17') 'The successful test should show the PostgreSQL version.'
+        Assert-True ((Get-LatestTestState $succeeded.Body) -eq 'succeeded') 'The successful test should become the latest result.'
+        Assert-PasswordFieldEmpty $succeeded.Body
+
+        # Changing how the database is reached makes the connection untested again.
+        $edited = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'PostgreSQL'; serverName = 'postgres-test-moved'; port = ''; databaseName = ''; authenticationMethod = 'Secret'; loginName = 'postgres'; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
+        Assert-True ($edited.Status -eq 303) "Changing the server should save, got $($edited.Status): $(Get-Alert $edited.Body)"
+        $afterEdit = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+        Assert-True ((Get-LatestTestState $afterEdit.Body) -eq 'untested') 'Changing the server should make the connection untested.'
+        Assert-PasswordFieldEmpty $afterEdit.Body
+
+        $null = Send-Form "connections/$connectionId/delete"
+        $null = Send-Form "clients/$clientId/delete"
+        $script:connectionPasswords = @($wrongPassword, $postgresPassword, $password)
+    }
+
+    Test-Case 'no connection test password appears in a page or a container log' {
+        Ensure-Stack
+        $passwords = @($script:connectionPasswords) + @($password, $postgresPassword) | Where-Object { $_ } | Select-Object -Unique
+        Assert-True ($script:connectionBodies.Count -gt 0) 'The connection checks should have run first.'
+        foreach ($body in $script:connectionBodies) {
+            foreach ($secret in $passwords) { Assert-True (-not $body.Contains($secret)) 'A page sent a test password back.' }
+        }
+        foreach ($service in 'backend', 'frontend') {
+            $logs = (Invoke-Compose -Arguments @('logs', '--no-color', $service)).Output
+            foreach ($secret in $passwords) { Assert-True (-not $logs.Contains($secret)) "The $service log holds a test password." }
+        }
     }
 
     Test-Case 'deleting a record that still has dependants is refused with the reason' {
@@ -767,7 +957,10 @@ services:
         $databaseId = if ($createdDatabase.Location -match '^/client-databases/(\d+)$') { $Matches[1] } else { '' }
         Assert-True ($databaseId -ne '') "Creating the referenced database should redirect to it, got $($createdDatabase.Status) $($createdDatabase.Location)."
         $connectionName = New-Code 'CX'
-        $createdConnection = Send-Form 'connections/new' @{ clientCode = $clientCode; connectionName = $connectionName; serverName = $serverName; databaseName = $databaseName; authenticationMethod = 'Integrated'; credentialRef = '' }
+        $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' } `
+            @{ serverName = $serverName; port = ''; databaseName = $databaseName; requiresEncryption = 'true' } `
+            @{ authenticationMethod = 'Integrated'; loginName = ''; credentialRef = '' }
+        $createdConnection = Send-WizardStep $review 'save'
         $connectionId = if ($createdConnection.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
         Assert-True ($connectionId -ne '') "Creating the referenced connection should redirect to it, got $($createdConnection.Status) $($createdConnection.Location)."
 
