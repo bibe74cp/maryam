@@ -1,5 +1,6 @@
 ---
 import AppLayout from '../../../layouts/AppLayout.astro';
+import CheckboxField from '../../../components/CheckboxField.astro';
 import FormError from '../../../components/FormError.astro';
 import NotFoundPanel from '../../../components/NotFoundPanel.astro';
 import SelectField from '../../../components/SelectField.astro';
@@ -15,7 +16,7 @@ import {
   withoutCredentialRef,
 } from '../../../lib/crud-forms.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
-import { authenticationMethodOptions, serverSuggestions } from '../../../lib/options.ts';
+import { authenticationMethodOptions, databaseEngineOptions, defaultPort, serverSuggestions } from '../../../lib/options.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 
 const connectionId = parseId(Astro.params.connectionId);
@@ -65,7 +66,12 @@ if (notFound) Astro.response.status = 404;
       <section>
         <h1 class="text-2xl font-semibold tracking-tight">Edit connection</h1>
         <p class="mt-2 text-sm text-muted">
-          Change the name, server, database or authentication. The client of a connection cannot be changed.
+          Change the name, engine, server, database, encryption or authentication. The client of a connection cannot be
+          changed.
+        </p>
+        <p class="mt-2 text-sm text-body" data-reachability-note>
+          Changing anything other than the name changes how the database is reached, so the latest test result is
+          cleared and the connection becomes untested. Renaming it keeps the result.
         </p>
 
         <form method="post" action={connectionPaths.edit(connectionId)} class="mt-6 space-y-4">
@@ -75,6 +81,13 @@ if (notFound) Astro.response.status = 404;
             <p class="mt-1 text-body" data-client-code>{values.clientCode}</p>
           </div>
           <TextField name="connectionName" label="Connection name" value={values.connectionName} required autofocus />
+          <SelectField
+            name="databaseEngine"
+            label="Database engine"
+            value={values.databaseEngine}
+            options={databaseEngineOptions()}
+            required
+          />
           <TextField
             name="serverName"
             label="Server name"
@@ -84,10 +97,24 @@ if (notFound) Astro.response.status = 404;
             hint="Type a server name or pick one recorded for a client."
           />
           <TextField
+            name="port"
+            label="Port"
+            value={values.port}
+            placeholder={String(defaultPort(values.databaseEngine) ?? '')}
+            hint="Optional. Leave empty for the engine's default port: 1433 for SQL Server, 5432 for PostgreSQL."
+          />
+          <TextField
             name="databaseName"
             label="Database name"
             value={values.databaseName}
-            hint="Optional. Leave empty to connect to the server without naming a database."
+            hint="Optional. Leave empty for the engine's default: the login's default database on SQL Server, postgres on PostgreSQL."
+          />
+          <CheckboxField name="requiresEncryption" label="Use encryption" checked={values.requiresEncryption} />
+          <CheckboxField
+            name="allowUntrustedCertificate"
+            label="Trust the server certificate without validating it"
+            checked={values.allowUntrustedCertificate}
+            hint="Only for servers with a self-signed certificate, such as a development server."
           />
           <SelectField
             name="authenticationMethod"
@@ -95,6 +122,13 @@ if (notFound) Astro.response.status = 404;
             value={values.authenticationMethod}
             options={authenticationMethodOptions()}
             required
+            hint="Integrated is available for SQL Server only."
+          />
+          <TextField
+            name="loginName"
+            label="Login name"
+            value={values.loginName}
+            hint="Only for user and password (Secret) authentication: the user name. Leave empty for the other methods."
           />
           <TextField
             name="credentialRef"

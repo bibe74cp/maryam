@@ -259,7 +259,7 @@ BEGIN
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
 
     EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM2', @ServerName = N'crm-sql02',
-        @DatabaseName = N'CRM_DB', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login';
+        @DatabaseName = N'CRM_DB', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login', @LoginName = N'crm_reader';
 
     DECLARE @Name NVARCHAR (100), @Server NVARCHAR (256), @Database NVARCHAR (128), @Method VARCHAR (20), @Reference NVARCHAR (400);
     SELECT @Name = [ConnectionName], @Server = [ServerName], @Database = [DatabaseName], @Method = [AuthenticationMethod], @Reference = [CredentialRef]
@@ -279,7 +279,7 @@ BEGIN
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
 
     EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%needs a credential reference when its authentication method is Secret%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
-    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Secret', @CredentialRef = NULL;
+    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Secret', @CredentialRef = NULL, @LoginName = N'crm_reader';
 
     DECLARE @Method VARCHAR (20) = (SELECT [AuthenticationMethod] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId);
     EXEC tSQLt.AssertEqualsString @Expected = 'Integrated', @Actual = @Method;
@@ -295,7 +295,7 @@ BEGIN
     DECLARE @Message NVARCHAR (2048) = N'';
     BEGIN TRY
         EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
-            @AuthenticationMethod = 'Secret', @CredentialRef = N'P@ssw0rd!';
+            @AuthenticationMethod = 'Secret', @CredentialRef = N'P@ssw0rd!', @LoginName = N'crm_reader';
     END TRY
     BEGIN CATCH
         SET @Message = ERROR_MESSAGE();

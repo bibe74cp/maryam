@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { mapSqlError } from './api-errors.js';
+import { connectionInputFromBody, connectionValuesFromBody, type FieldError } from './connection-fields.js';
+import { connectionFingerprint, type PendingTestResults } from './pending-test-results.js';
 import type {
   ClientDatabaseChange,
   ClientDatabaseInput,
@@ -7,8 +9,6 @@ import type {
   ClientInput,
   Client,
   ConfigurationStore,
-  ConnectionChange,
-  ConnectionInput,
   ConnectionRecord,
   EnvironmentChange,
   EnvironmentRecord,
@@ -23,16 +23,16 @@ type JsonObject = Record<string, unknown>;
 const CLIENT_NOT_FOUND = '51901';
 const SERVER_NOT_FOUND = '51902';
 const DATABASE_NOT_FOUND = '51903';
-const CONNECTION_NOT_FOUND = '51904';
+export const CONNECTION_NOT_FOUND = '51904';
 const ENVIRONMENT_NOT_FOUND = '51905';
 
 const clientNotFound = (id: string) => `Client '${id}' does not exist.`;
 const serverNotFound = (id: string) => `Server of client '${id}' does not exist.`;
 const databaseNotFound = (id: string) => `Database '${id}' does not exist.`;
-const connectionNotFound = (id: string) => `Connection '${id}' does not exist.`;
+export const connectionNotFound = (id: string) => `Connection '${id}' does not exist.`;
 const environmentNotFound = (code: string) => `Environment '${code}' does not exist. Use DEV, QA or PROD.`;
 
-function jsonBody(request: FastifyRequest): JsonObject {
+export function jsonBody(request: FastifyRequest): JsonObject {
   const body: unknown = request.body;
   return body !== null && typeof body === 'object' && !Array.isArray(body) ? (body as JsonObject) : {};
 }
@@ -51,23 +51,36 @@ function integerField(body: JsonObject, name: string): number | null {
 }
 
 // Accepts only positive whole numbers; anything else cannot name a record, so it is answered with a 404.
-function parseId(raw: string): number | undefined {
+export function parseId(raw: string): number | undefined {
   return /^[1-9][0-9]*$/.test(raw) ? Number(raw) : undefined;
 }
 
-function notFound(reply: FastifyReply, code: string, error: string): FastifyReply {
+export function notFound(reply: FastifyReply, code: string, error: string): FastifyReply {
   return reply.code(404).send({ error, code });
 }
 
 // A cfg procedure error becomes its 400 or 404 with the procedure's message; anything else is rethrown to the
 // generic error handler, so the response never carries database details.
-function replyWithMappedError(reply: FastifyReply, error: unknown): FastifyReply {
+export function replyWithMappedError(reply: FastifyReply, error: unknown): FastifyReply {
   const mapped = mapSqlError(error);
   if (!mapped) throw error;
   return reply.code(mapped.statusCode).send({ error: mapped.error, code: mapped.code });
 }
 
-export function registerConfigurationRoutes(app: FastifyInstance, store: ConfigurationStore): void {
+export function replyWithFieldError(reply: FastifyReply, error: FieldError): FastifyReply {
+  return reply.code(400).send({ error: error.error, code: error.code });
+}
+
+export interface ConfigurationRouteOptions {
+  // The outcome of an unsaved test, stored with the connection when the same values are saved right afterwards.
+  pendingTestResults?: PendingTestResults;
+}
+
+export function registerConfigurationRoutes(
+  app: FastifyInstance,
+  store: ConfigurationStore,
+  { pendingTestResults }: ConfigurationRouteOptions = {},
+): void {
   app.get('/api/clients', async () => store.listClients());
 
   app.post('/api/clients', async (request, reply) => {
@@ -234,17 +247,14 @@ export function registerConfigurationRoutes(app: FastifyInstance, store: Configu
   app.get('/api/connections', async () => store.listConnections());
 
   app.post('/api/connections', async (request, reply) => {
-    const body = jsonBody(request);
-    const input: ConnectionInput = {
-      clientCode: textField(body, 'clientCode'),
-      connectionName: textField(body, 'connectionName'),
-      serverName: textField(body, 'serverName'),
-      databaseName: textField(body, 'databaseName'),
-      authenticationMethod: textField(body, 'authenticationMethod'),
-      credentialRef: textField(body, 'credentialRef'),
-    };
+    const parsed = connectionInputFromBody(jsonBody(request));
+    if ('error' in parsed) return replyWithFieldError(reply, parsed.error);
+    const { input } = parsed;
     try {
       const connectionId = await store.addConnection(input);
+      // Saved right after an unsaved test of the same values in this session: that test is its latest result.
+      const pending = request.sessionTokenHash && pendingTestResults?.take(request.sessionTokenHash, connectionFingerprint(input));
+      if (pending) await store.recordConnectionTest(connectionId, pending.outcome, pending.testedTs);
       const created = await store.getConnection(connectionId);
       if (!created) throw new Error(`Connection '${connectionId}' was not found after it was created.`);
       return reply.code(201).send(created);
@@ -265,16 +275,10 @@ export function registerConfigurationRoutes(app: FastifyInstance, store: Configu
     const { connectionId } = request.params as { connectionId: string };
     const id = parseId(connectionId);
     if (id === undefined) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
-    const body = jsonBody(request);
-    const input: ConnectionChange = {
-      connectionName: textField(body, 'connectionName'),
-      serverName: textField(body, 'serverName'),
-      databaseName: textField(body, 'databaseName'),
-      authenticationMethod: textField(body, 'authenticationMethod'),
-      credentialRef: textField(body, 'credentialRef'),
-    };
+    const parsed = connectionValuesFromBody(jsonBody(request));
+    if ('error' in parsed) return replyWithFieldError(reply, parsed.error);
     try {
-      await store.updateConnection(id, input);
+      await store.updateConnection(id, parsed.values);
       const updated = await store.getConnection(id);
       if (!updated) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
       return updated;

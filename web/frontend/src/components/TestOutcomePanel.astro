@@ -1,0 +1,28 @@
+---
+import type { TestOutcome } from '../lib/configuration.ts';
+import { formatTestedTs } from '../lib/connection-display.ts';
+import { failureCategoryLabel } from '../lib/options.ts';
+
+interface Props {
+  outcome: TestOutcome;
+  testedTs?: string;
+}
+
+const { outcome, testedTs } = Astro.props;
+---
+
+{
+  outcome.succeeded ? (
+    <div role="status" data-test-outcome="succeeded" class="mt-6 rounded-xl border border-brand bg-surface px-4 py-3 shadow-sm">
+      <p class="font-semibold text-body">Connection succeeded</p>
+      <p class="mt-1 text-sm text-body" data-server-version>{outcome.serverVersion}</p>
+      {testedTs && <p class="mt-1 text-xs text-muted">Tested {formatTestedTs(testedTs)}</p>}
+    </div>
+  ) : (
+    <div role="alert" data-test-outcome="failed" data-category={outcome.category} class="mt-6 rounded-xl border border-danger bg-surface px-4 py-3 shadow-sm">
+      <p class="font-semibold text-danger">Test failed: {failureCategoryLabel(outcome.category)}</p>
+      <p class="mt-1 text-sm text-body" data-test-message>{outcome.message}</p>
+      {testedTs && <p class="mt-1 text-xs text-muted">Tested {formatTestedTs(testedTs)}</p>}
+    </div>
+  )
+}

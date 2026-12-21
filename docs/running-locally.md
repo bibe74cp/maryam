@@ -21,6 +21,7 @@ Copy `.env.example` to `.env` and fill it in. `.env` holds the password, is igno
 | `ACCEPT_EULA` | yes | Set it to `Y` once you have read the [SQL Server licence](https://go.microsoft.com/fwlink/?linkid=857698). Nothing in this repository accepts it for you. |
 | `MSSQL_PORT` | no | Port on this machine, default `1433`. Change it if another SQL Server already uses 1433. |
 | `MSSQL_DATABASE` | no | Name of the Maryam database, default `Maryam`. |
+| `POSTGRES_TEST_PASSWORD` | no | Password of the `postgres` user of the `postgres-test` container (see [A PostgreSQL target for connection tests](#a-postgresql-target-for-connection-tests)). Its default is for local development only. |
 
 If the password or the licence answer is missing, `docker-compose up -d` stops with a message before it starts anything. A licence answer other than `Y` keeps SQL Server from starting.
 
@@ -75,6 +76,16 @@ docker-compose --profile test down
 ```
 
 Set `TEST_TARGET` to `maryam-db` or `warehouse-core` to run only one project. Running the tests on LocalDB instead (Windows) is described in the README.
+
+## A PostgreSQL target for connection tests
+
+The web application can test that a connection reaches its database (see [web-application.md](web-application.md#testing-connections)). The development SQL Server (`sqlserver`) is the local SQL Server target. For PostgreSQL there is a separate container, `postgres-test`, in the same `test` profile, so `docker-compose up -d` never starts it:
+
+```powershell
+docker-compose --profile test up -d postgres-test
+```
+
+It runs the official `postgres:17` image with no published port and no volume: only the other containers on the Compose network reach it, as `postgres-test` on port 5432, and its data goes away with the container. Sign in as user `postgres` with the password from `POSTGRES_TEST_PASSWORD` (default `Maryam-Dev-Postgres-1`), to database `postgres`. It does not offer TLS, so a connection to it needs `requiresEncryption` off; with encryption on, the test answers `Encryption`. `docker-compose --profile test down` removes it with the test SQL Server.
 
 ## Checking the container setup itself
 

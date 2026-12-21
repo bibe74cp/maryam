@@ -1,4 +1,5 @@
 import sql from 'mssql';
+import type { TestOutcome } from './connection-test/types.js';
 import type {
   Client,
   ClientDatabaseChange,
@@ -9,6 +10,7 @@ import type {
   ConnectionChange,
   ConnectionInput,
   ConnectionRecord,
+  ConnectionValues,
   EnvironmentChange,
   EnvironmentRecord,
   ServerChange,
@@ -43,10 +45,19 @@ interface ConnectionRow {
   ClientId: number;
   ClientCode: string;
   ConnectionName: string;
+  DatabaseEngine: string;
   ServerName: string;
+  Port: number | null;
   DatabaseName: string | null;
   AuthenticationMethod: string;
+  LoginName: string | null;
   CredentialRef: string | null;
+  RequiresEncryption: boolean;
+  AllowUntrustedCertificate: boolean;
+  LastTestedTs: Date | null;
+  LastTestStatus: 'Succeeded' | 'Failed' | null;
+  LastTestFailureCategory: string | null;
+  LastTestMessage: string | null;
 }
 
 interface EnvironmentRow {
@@ -59,7 +70,9 @@ const CLIENT_COLUMNS = 'ClientId, ClientCode, DisplayName';
 const SERVER_COLUMNS = 's.ClientId, c.ClientCode, s.ServerName';
 const DATABASE_COLUMNS = 'd.DatabaseId, d.ClientId, c.ClientCode, d.DatabaseName, d.DatabaseRole, d.EnvironmentCode';
 const CONNECTION_COLUMNS =
-  'cn.ConnectionId, cn.ClientId, c.ClientCode, cn.ConnectionName, cn.ServerName, cn.DatabaseName, cn.AuthenticationMethod, cn.CredentialRef';
+  'cn.ConnectionId, cn.ClientId, c.ClientCode, cn.ConnectionName, cn.DatabaseEngine, cn.ServerName, cn.Port, cn.DatabaseName, ' +
+  'cn.AuthenticationMethod, cn.LoginName, cn.CredentialRef, cn.RequiresEncryption, cn.AllowUntrustedCertificate, ' +
+  'cn.LastTestedTs, cn.LastTestStatus, cn.LastTestFailureCategory, cn.LastTestMessage';
 
 function toClient(row: ClientRow): Client {
   return { clientId: row.ClientId, clientCode: row.ClientCode, displayName: row.DisplayName };
@@ -86,11 +99,41 @@ function toConnection(row: ConnectionRow): ConnectionRecord {
     clientId: row.ClientId,
     clientCode: row.ClientCode,
     connectionName: row.ConnectionName,
+    databaseEngine: row.DatabaseEngine,
     serverName: row.ServerName,
+    port: row.Port,
     databaseName: row.DatabaseName,
     authenticationMethod: row.AuthenticationMethod,
+    loginName: row.LoginName,
     credentialRef: row.CredentialRef,
+    requiresEncryption: row.RequiresEncryption,
+    allowUntrustedCertificate: row.AllowUntrustedCertificate,
+    lastTest:
+      row.LastTestedTs === null || row.LastTestStatus === null
+        ? null
+        : {
+            // DATETIME2 holds UTC; mssql reads it as a UTC Date.
+            testedTs: row.LastTestedTs.toISOString(),
+            status: row.LastTestStatus,
+            failureCategory: row.LastTestFailureCategory,
+            message: row.LastTestMessage,
+          },
   };
+}
+
+// The parameters shared by AddConnection, UpdateConnection and ValidateConnection.
+function bindConnectionValues(request: sql.Request, input: ConnectionValues): sql.Request {
+  return request
+    .input('ConnectionName', sql.NVarChar(100), input.connectionName)
+    .input('DatabaseEngine', sql.VarChar(20), input.databaseEngine)
+    .input('ServerName', sql.NVarChar(256), input.serverName)
+    .input('Port', sql.Int, input.port)
+    .input('DatabaseName', sql.NVarChar(128), input.databaseName)
+    .input('AuthenticationMethod', sql.VarChar(20), input.authenticationMethod)
+    .input('LoginName', sql.NVarChar(128), input.loginName)
+    .input('CredentialRef', sql.NVarChar(400), input.credentialRef)
+    .input('RequiresEncryption', sql.Bit, input.requiresEncryption)
+    .input('AllowUntrustedCertificate', sql.Bit, input.allowUntrustedCertificate);
 }
 
 function toEnvironment(row: EnvironmentRow): EnvironmentRecord {
@@ -246,27 +289,29 @@ export function createSqlConfigurationStore(pool: DatabasePool): ConfigurationSt
 
     async addConnection(input: ConnectionInput): Promise<number> {
       const result = await execute('cfg.AddConnection', (request) =>
-        request
-          .input('ClientCode', sql.VarChar(30), input.clientCode)
-          .input('ConnectionName', sql.NVarChar(100), input.connectionName)
-          .input('ServerName', sql.NVarChar(256), input.serverName)
-          .input('DatabaseName', sql.NVarChar(128), input.databaseName)
-          .input('AuthenticationMethod', sql.VarChar(20), input.authenticationMethod)
-          .input('CredentialRef', sql.NVarChar(400), input.credentialRef)
-          .output('ConnectionId', sql.Int),
+        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input).output('ConnectionId', sql.Int),
       );
       return result.output.ConnectionId as number;
     },
 
     async updateConnection(connectionId: number, input: ConnectionChange): Promise<void> {
-      await execute('cfg.UpdateConnection', (request) =>
+      await execute('cfg.UpdateConnection', (request) => bindConnectionValues(request.input('ConnectionId', sql.Int, connectionId), input));
+    },
+
+    async validateConnection(input: ConnectionInput): Promise<void> {
+      await execute('cfg.ValidateConnection', (request) =>
+        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input),
+      );
+    },
+
+    async recordConnectionTest(connectionId: number, outcome: TestOutcome, testedTs?: Date): Promise<void> {
+      await execute('cfg.RecordConnectionTest', (request) =>
         request
           .input('ConnectionId', sql.Int, connectionId)
-          .input('ConnectionName', sql.NVarChar(100), input.connectionName)
-          .input('ServerName', sql.NVarChar(256), input.serverName)
-          .input('DatabaseName', sql.NVarChar(128), input.databaseName)
-          .input('AuthenticationMethod', sql.VarChar(20), input.authenticationMethod)
-          .input('CredentialRef', sql.NVarChar(400), input.credentialRef),
+          .input('Succeeded', sql.Bit, outcome.succeeded)
+          .input('FailureCategory', sql.VarChar(30), outcome.succeeded ? null : outcome.category)
+          .input('Message', sql.NVarChar(400), outcome.succeeded ? outcome.serverVersion : outcome.message)
+          .input('TestedTs', sql.DateTime2(0), testedTs ?? null),
       );
     },
 

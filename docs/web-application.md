@@ -8,7 +8,7 @@ This is for local development: both containers run development servers with the 
 
 | Part | Where | What it is |
 | --- | --- | --- |
-| Backend | `web/backend/` | Node.js (LTS) with TypeScript and [Fastify](https://fastify.dev), talking to SQL Server through the `mssql` package. Exposes `GET /health`, the auth API (`/api/auth/*`) and the configuration API (`/api/clients`, `/api/servers`, `/api/client-databases`, `/api/connections`, `/api/environments`). |
+| Backend | `web/backend/` | Node.js (LTS) with TypeScript and [Fastify](https://fastify.dev), talking to SQL Server through the `mssql` package. Exposes `GET /health`, the auth API (`/api/auth/*`) and the configuration API (`/api/clients`, `/api/servers`, `/api/client-databases`, `/api/connections`, `/api/environments`), including the connection tests, which reach client databases with `mssql` (SQL Server) and `pg` (PostgreSQL). |
 | Frontend | `web/frontend/` | [Astro](https://astro.build) rendering pages on the server, styled with [Tailwind CSS](https://tailwindcss.com) v4. It serves the login page and the pages of the application, which require a session; the home page shows whether the backend and the database are up. |
 | Database | `core/maryam-db/` | The Maryam database, described in [running-locally.md](running-locally.md). |
 
@@ -151,7 +151,7 @@ Every list, detail, create, edit and delete-confirmation page sits under the pro
 | Client | `/clients` | `/clients/new` | `/clients/:clientId` | `/clients/:clientId/edit` | `/clients/:clientId/delete` |
 | Server | `/servers` | `/servers/new` | `/servers/:clientId` | `/servers/:clientId/edit` | `/servers/:clientId/delete` |
 | Client database | `/client-databases` | `/client-databases/new` | `/client-databases/:databaseId` | `/client-databases/:databaseId/edit` | `/client-databases/:databaseId/delete` |
-| Connection | `/connections` | `/connections/new` | `/connections/:connectionId` | `/connections/:connectionId/edit` | `/connections/:connectionId/delete` |
+| Connection | `/connections` | `/connections/new` (a four-step wizard) | `/connections/:connectionId` (with "Test connection") | `/connections/:connectionId/edit` | `/connections/:connectionId/delete` |
 | Environment | `/environments` | — | `/environments/:code` | `/environments/:code/edit` | — |
 
 A server is identified by the client it belongs to, so its detail, edit and delete addresses carry the `clientId`; a connection or client database carries its own identifier; an environment carries its fixed code (`DEV`, `QA` or `PROD`). Every list shows the stored records with their identifying fields and a link to each detail page; the lists that allow creation offer a **New** link. Records of a kind that has none yet show a short "no records yet" message and still offer the create link.
@@ -161,7 +161,8 @@ The fields each form edits are the stored attributes from the API section below:
 - **Client:** `clientCode` and `displayName`. Both are required text fields; the client code hint names the allowed characters.
 - **Server:** on create, `clientCode` is chosen from a selector of the stored clients and `serverName` is typed. On edit the client is shown but fixed and only `serverName` changes; the backend carries a rename to the client's connections.
 - **Client database:** on create, `clientCode` is chosen from the stored clients; on edit the client is fixed. `databaseName` is text, `databaseRole` is a selector offering only `WAREHOUSE` and `COMMON_LANDING`, and `environmentCode` is a selector of the stored environments in sort order with a **None (common Landing database)** choice; the procedure states the rules linking role and environment.
-- **Connection:** on create, `clientCode` is chosen from the stored clients; on edit the client is fixed. `connectionName` and `serverName` are required text fields, the server field offers the names of recorded servers as suggestions, `databaseName` is optional text, `authenticationMethod` is a selector offering only `Secret`, `ManagedIdentity` and `Integrated`, and `credentialRef` is optional text for a credential reference such as `keyvault://vault/secret`. No page field ever holds a password or secret value: only a reference is stored and shown, and a rejected submission is rendered again with the credential reference field cleared, because the submitted value may have been a secret.
+- **Connection:** created through the [connection wizard](#the-connection-wizard) below. On edit the client is fixed and one form holds every other field: `connectionName`, `databaseEngine` (a selector of `SQL Server` and `PostgreSQL`), `serverName` (with the recorded servers as suggestions), `port` (empty for the engine's default), `databaseName`, the two encryption checkboxes, `authenticationMethod`, `loginName` (only for `Secret`) and `credentialRef` (only for `Secret`, a reference such as `keyvault://vault/secret`). The edit page says that changing anything but the name clears the latest test result. No page field ever holds a stored password or secret value: only a reference is stored and shown, and a rejected submission is rendered again with the credential reference field cleared, because the submitted value may have been a secret.
+- **Connection list:** besides client, name, server, database and authentication, it shows the **Engine** and the **Latest test**: *Succeeded*, *Failed: <category>* or *Not tested*.
 - **Environment:** only `environmentName` (text) and `sortOrder` (whole number from `0` to `255`) can be edited; the code is shown but fixed. There is no create page and no delete page, and the list offers only the edit link.
 
 Deleting needs a confirmation step: the delete link opens a page naming the record and explaining the rules, with a **Delete** button that posts back to the same address and a **Cancel** link back to the detail page. Nothing is deleted until the button is used. The deletion rules are the backend's:
@@ -175,6 +176,25 @@ Deleting needs a confirmation step: the delete link opens a page naming the reco
 | Environment | Never — environments are fixed. | There is no delete action. |
 
 A refused deletion changes nothing and the page shows the backend's message above the record so it is clear which record was kept. The list of environments is always shown in ascending sort order (`DEV`, `QA`, `PROD` by default), and a sort order already used by another environment is refused with a message naming the sort order and its owner.
+
+### The connection wizard
+
+`/connections/new` is one page that shows one step at a time. Each step has **Next** and, after the first, **Back**; every value typed so far travels with each submission as hidden fields, so going back and forward keeps them (except a password, which is never carried).
+
+1. **Client, name and engine:** the client (from the stored clients), the connection name and the database engine.
+2. **Server and database:** the server name, the port (the hint shows the engine's default: 1433 or 5432), the database name (empty for the engine's default) and the two encryption options, **Use encryption** (on by default) and **Trust the server certificate without validating it** (off by default; for self-signed certificates).
+3. **Authentication:** the methods allowed for the engine (PostgreSQL offers only user and password, `Secret`, and managed identity), and for `Secret` the login name and the credential reference. Choosing another method drops the login name and reference.
+4. **Review, test and save:** a summary of every value, each group with a **Change** button back to its step; the optional test; and **Save connection**.
+
+**Next** checks only what the step can check by itself (a client chosen, a name, a server name, a numeric port, a method allowed for the engine). The full rules run in the backend on **Test connection** and on **Save connection**; when the backend refuses a value, the wizard opens the step that owns it with the backend's message, and keeps the other values.
+
+**Test before saving.** On the review step the wizard asks for what the test needs: the **password** for `Secret`; for `Integrated`, a **domain**, a **Windows user name** and a **password**, used through NTLM (there is no Kerberos and the backend's own Windows identity is not used). For `ManagedIdentity` it says the method cannot be tested yet and offers no test. **Test connection** runs the test from the backend container and shows either *Connection succeeded* with the server version, or *Test failed* with the category and a message; nothing is stored and the wizard stays on the review step. Above **Save connection** a sentence says how the connection will be saved: *untested* (no test, or values changed since), with the *successful* test, or with the *failed* test result.
+
+**Saving never needs a successful test**, so a connection can be recorded before its database exists. When the values saved are the ones just tested, the test outcome and time become the connection's latest test (see [Testing connections](#testing-connections)).
+
+**Test from the detail page.** The connection page shows a **Latest test** section (*Not tested*, *Succeeded* with the time and version, or *Failed* with the time, category and message) and a **Test connection** form with the credential fields that fit the method. It posts to the same page, which runs the test on the stored values, shows the outcome and stores it as the latest test. A `ManagedIdentity` connection page says it cannot be tested yet.
+
+**The password is typed for each test and never stored.** Every password field is a `type="password"` field with `autocomplete="off"` and no value: it is never filled back after a test, a refused submission or a step change, never carried to another step, and never kept in the session, a cookie, the database or a log. The domain and Windows user name of an `Integrated` test are treated the same way. To test again, type it again.
 
 ## The configuration API
 
@@ -197,17 +217,80 @@ Clients, servers, client databases, connections and environments are read and wr
 | `GET /api/client-databases/:databaseId` | Returns one client database. |
 | `PUT /api/client-databases/:databaseId` | Changes a database's name, role and environment. Body: `databaseName`, `databaseRole`, `environmentCode`. |
 | `DELETE /api/client-databases/:databaseId` | Removes a client database; answers `200` with `{"ok":true}`. |
-| `GET /api/connections` | Lists every connection, ordered by client code then connection name (`connectionId`, `clientId`, `clientCode`, `connectionName`, `serverName`, `databaseName`, `authenticationMethod`, `credentialRef`). |
-| `POST /api/connections` | Records a connection. Body: `clientCode`, `connectionName`, `serverName`, `databaseName` (optional), `authenticationMethod` (`Secret`, `ManagedIdentity` or `Integrated`), `credentialRef` (required for `Secret`, a reference such as `keyvault://vault/secret`, never a password). Answers `201` with the connection. |
+| `GET /api/connections` | Lists every connection, ordered by client code then connection name (`connectionId`, `clientId`, `clientCode`, `connectionName`, `databaseEngine`, `serverName`, `port`, `databaseName`, `authenticationMethod`, `loginName`, `credentialRef`, `requiresEncryption`, `allowUntrustedCertificate`, `lastTest`). |
+| `POST /api/connections` | Records a connection. Body: see [Connection fields](#connection-fields). Answers `201` with the connection. When the same values were tested with `POST /api/connections/test` in the same session within the last 15 minutes, that outcome is stored as the new connection's `lastTest`; otherwise it is untested. |
 | `GET /api/connections/:connectionId` | Returns one connection. |
-| `PUT /api/connections/:connectionId` | Changes a connection. Body: `connectionName`, `serverName`, `databaseName`, `authenticationMethod`, `credentialRef`. |
+| `PUT /api/connections/:connectionId` | Changes a connection. Body: the [connection fields](#connection-fields) without `clientCode`. Changing any value used to reach the database clears `lastTest`; a rename alone keeps it. |
 | `DELETE /api/connections/:connectionId` | Removes a connection that no source uses; answers `200` with `{"ok":true}`. |
+| `POST /api/connections/test` | Tests connection values that have not been saved. See [Testing connections](#testing-connections). |
+| `POST /api/connections/:connectionId/test` | Tests a saved connection and stores the outcome as its `lastTest`. See [Testing connections](#testing-connections). |
 | `GET /api/environments` | Lists the environments in sort order: `environmentCode`, `environmentName`, `sortOrder`. |
 | `GET /api/environments/:code` | Returns one environment by code (`DEV`, `QA` or `PROD`). |
 | `PUT /api/environments/:code` | Changes an environment's display name and sort order. Body: `environmentName`, `sortOrder`. |
 | `POST` / `DELETE` `/api/environments` or `/api/environments/:code` | Not allowed: environments are fixed. Answers `405` with `{"error":"Environments are fixed: they cannot be created or deleted."}`. |
 
 Request bodies are JSON objects with the field names given above. A missing or non-text text field is passed to the procedure as `NULL`, so the rule and its message stay in SQL; `sortOrder` may be a number or a string of digits. Responses use the same field names as the records above: `GET` list routes answer an array, `POST` answers `201` with the stored record, `PUT` answers `200` with the stored record, and `DELETE` answers `{"ok":true}`. A connection response includes the credential reference, but **no route accepts, stores, returns or logs a secret value**: a `credentialRef` that looks like a password is rejected with `51022` and never echoed.
+
+### Connection fields
+
+| Field | Values | Left out |
+| --- | --- | --- |
+| `clientCode` | The client's code (create and unsaved test only). | |
+| `connectionName` | Not blank, unique per client. | |
+| `databaseEngine` | `SQL Server` or `PostgreSQL`. | `SQL Server` |
+| `serverName` | Host name or address. Not blank. | |
+| `port` | 1 to 65535, as a number or a string of digits; `null` or `""` for the engine's default (1433 or 5432). | default port |
+| `databaseName` | The database to open; `null` for the engine's default (the login's default database on SQL Server, `postgres` on PostgreSQL). | `null` |
+| `authenticationMethod` | `Secret`, `ManagedIdentity` or, for SQL Server only, `Integrated`. | |
+| `loginName` | Required for `Secret`, `null` for the other methods. Not a secret. | `null` |
+| `credentialRef` | Required for `Secret`: a reference such as `keyvault://vault/secret`, never a password. | `null` |
+| `requiresEncryption` | `true` or `false` (also `"true"`, `"false"`, `"on"`, `"off"`, `"1"`, `"0"`). | `true` |
+| `allowUntrustedCertificate` | `true` to accept a server certificate without validating it, such as a self-signed one. | `false` |
+
+`lastTest` is `null` for an untested connection, otherwise `{"testedTs":"2026-12-21T10:11:13.000Z","status":"Failed","failureCategory":"LoginFailed","message":"The server refused the login for user 'crm_reader'."}`: the UTC time of the test, `Succeeded` or `Failed`, the failure category (`null` on success) and the server version on success or a message without secrets on failure.
+
+### Testing connections
+
+A test opens one real connection **from the backend container** to the described server, with the described engine, port, database, authentication and encryption options, runs a read-only version query (`SELECT SERVERPROPERTY('ProductVersion'), @@VERSION` on SQL Server, `SHOW server_version` on PostgreSQL), and closes the connection. Nothing is created or changed on the target. Because the connection starts in the backend container, the target must be reachable from the Docker network, not just from your browser: a server reached only through a VPN or a hosts-file entry on your machine may answer `Unreachable`.
+
+| Endpoint | Body | Answer |
+| --- | --- | --- |
+| `POST /api/connections/test` | The [connection fields](#connection-fields) with `clientCode`, plus the credential fields below. | `200` with `{"outcome":...,"testedTs":"..."}`. The values are first checked with `cfg.ValidateConnection`, under exactly the rules of saving; a rule error answers `400` and nothing is attempted. No connection and no test result is stored. |
+| `POST /api/connections/:connectionId/test` | Only the credential fields below. | `200` with `{"outcome":...,"testedTs":"...","connection":{...}}`: the connection with its new `lastTest`. `404` (`51904`) for a missing connection, and nothing is attempted. |
+
+The credential is typed for each test, used for that test only and then dropped: it is **never stored, logged, returned or shown again**.
+
+| Method | Credential fields |
+| --- | --- |
+| `Secret` | `password`, used with the connection's `loginName`. |
+| `Integrated` (SQL Server) | `domain`, `windowsUserName` and `password`: a Windows account used through NTLM. Kerberos and the backend's own Windows identity are not supported. NTLM has been checked only against the driver configuration, not against a real domain. |
+| `ManagedIdentity` | None. Managed identity cannot be tested yet: the outcome is `UnsupportedAuthentication` without any connection attempt, and it is stored for a saved connection. |
+
+The outcome is `{"succeeded":true,"serverVersion":"Microsoft SQL Server 2025 (RTM-CU11-GDR) (KB5133577) - 17.0.5075.4 (X64)"}` or `{"succeeded":false,"category":"LoginFailed","message":"The server refused the login for user 'crm_reader'."}`. A failed test still answers `200`: the failure is the result of the test, not an error of the request. The categories are:
+
+| Category | Meaning |
+| --- | --- |
+| `Unreachable` | The server name does not resolve, or nothing accepts connections on the port. |
+| `LoginFailed` | The server refused the login or password. |
+| `DatabaseNotFound` | The database does not exist, or the login cannot open it. For SQL Server, a login failure on a named database is checked once more without the database: if that login works, the database is what failed. |
+| `Timeout` | The server did not answer in time. |
+| `Encryption` | The encrypted connection could not be set up: an untrusted (for example self-signed) certificate, or a server without encryption. Check `requiresEncryption` and `allowUntrustedCertificate`. |
+| `UnsupportedAuthentication` | Managed identity, which cannot be tested yet. |
+| `Other` | Anything else; the message is the driver's own, with every supplied secret replaced by `***`. |
+
+Known categories use fixed messages, so a driver message reaches the page only for `Other`, and only after the password, its URL-encoded form and the Windows account have been removed from it. Every message is cut to 400 characters.
+
+**Time limit:** the driver gets 15 seconds to connect and 10 seconds for the query, and the backend stops waiting after 25 seconds in any case and answers `Timeout`. Each test uses its own connection, so a slow target does not hold up other requests.
+
+**Saving right after a test:** the backend keeps, in memory and per session, the outcome of the latest unsaved test with a fingerprint of the non-secret values (never the password). When `POST /api/connections` stores the same values within 15 minutes, that outcome and its time become the new connection's `lastTest`. Changed values, another session, an older test or a backend restart mean the connection is saved untested.
+
+The backend log records each test with the connection id (or `unsaved`), the engine, the result category and the duration only.
+
+```powershell
+curl.exe -s -b cookies.txt -H "Content-Type: application/json" -d '{"clientCode":"acme","connectionName":"acme-crm","databaseEngine":"SQL Server","serverName":"sqlserver","port":1433,"databaseName":"CRM","authenticationMethod":"Secret","loginName":"crm_reader","credentialRef":"keyvault://maryam-dev/crm","requiresEncryption":true,"allowUntrustedCertificate":true,"password":"the password"}' http://127.0.0.1:3000/api/connections/test
+# {"outcome":{"succeeded":false,"category":"LoginFailed","message":"The server refused the login for user 'crm_reader'."},"testedTs":"2026-12-21T10:11:12.678Z"}
+curl.exe -s -b cookies.txt -H "Content-Type: application/json" -d '{"password":"the password"}' http://127.0.0.1:3000/api/connections/3/test
+```
 
 ### Error contract
 
@@ -216,6 +299,7 @@ Every error answer is a JSON object with an `error` message (and, for procedure 
 | Status | When | Body |
 | --- | --- | --- |
 | `400` | A `cfg` procedure raised a validation or delete-refusal error (`51000`–`51899`). | `{"error":"<procedure message>","code":"51001"}`. The message names the offending value and comes straight from the procedure. |
+| `400` | A connection test is missing the credential its method needs (`51081`), or was given credential fields its method does not take (`51082`); or a `port` is not a whole number (`51029`). Raised by the backend, not a procedure. | `{"error":"A password is needed to test connection 'acme-crm'. It is used for this test only and never stored.","code":"51081"}` |
 | `400` | The request body is not valid JSON. | `{"error":"Invalid request."}` |
 | `401` | No valid session cookie. | `{"error":"Authentication required."}` |
 | `404` | A `cfg` procedure raised a not-found error (`51900`–`51999`), or the identifier in the path is not a positive whole number, or the record vanished before it could be re-read. | `{"error":"Client '999' does not exist.","code":"51901"}` (likewise `51902` for a server, `51903` for a database, `51904` for a connection and `51905` for an environment). |

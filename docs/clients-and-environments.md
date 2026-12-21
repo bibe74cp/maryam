@@ -8,7 +8,7 @@ All of this configuration lives in the `cfg` schema of the Maryam database. Noth
 | --- | --- |
 | `cfg.Client` | A client: a unique code (letters, digits and underscore, starting with a letter or underscore, up to 30 characters) and a display name. |
 | `cfg.Server` | The one server on which the client's databases are deployed. A server cannot be shared between clients. |
-| `cfg.Connection` | A way to reach a database of the client (warehouse or source): server, database, authentication method (`Integrated`, `ManagedIdentity` or `Secret`) and, for `Secret`, a credential **reference**. |
+| `cfg.Connection` | A way to reach a database of the client (warehouse or source): database engine, server, port, database, authentication method, login name, encryption options and, for `Secret`, a credential **reference**. It also keeps the result of its latest test. See [Connections](#connections). |
 | `cfg.Environment` | The three environments: `DEV`, `QA` and `PROD`. No others are allowed. |
 | `cfg.ClientDatabase` | A database of the client: either the warehouse of one environment (role `WAREHOUSE`) or the single common Landing database (role `COMMON_LANDING`). |
 | `cfg.vTopology` (view) | One row per client and environment, with the server, the warehouse database, the common Landing database and the name of the environment Landing schema (`Landing`). |
@@ -20,6 +20,7 @@ Rules enforced by the database:
 - A client has exactly one common Landing database, shared by DEV, QA and PROD, and it is not tied to an environment.
 - Database names are unique per server (case-insensitively).
 - Connections never hold secrets. A credential reference looks like `keyvault://vault-name/secret-name` (a scheme, `://` and a path, with no spaces); a password is rejected.
+- The authentication methods of a connection depend on its database engine, and a `Secret` connection records its login name. See [Connections](#connections).
 
 ## Adding a client
 
@@ -36,7 +37,11 @@ EXEC cfg.AddDatabase @ClientCode = 'ACME', @DatabaseName = N'Acme_DWH_PROD', @Da
 
 EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM',
      @ServerName = N'crm-sql01', @DatabaseName = N'CRM',
-     @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login';
+     @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader', @CredentialRef = N'keyvault://acme-kv/crm-login';
+
+EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'Shop',
+     @DatabaseEngine = 'PostgreSQL', @ServerName = N'shop-pg01', @Port = 5432, @DatabaseName = N'shop',
+     @AuthenticationMethod = 'Secret', @LoginName = N'shop_reader', @CredentialRef = N'keyvault://acme-kv/shop-login';
 ```
 
 `cfg.AddClient`, `cfg.AddConnection` and `cfg.AddDatabase` return the identifier of the row they created (`@ClientId`, `@ConnectionId` and `@DatabaseId`, all `OUTPUT`). The other procedures take that identifier when they change or remove the record.
@@ -48,9 +53,9 @@ The update procedures apply the same rules as the add procedures.
 | Procedure | Arguments | What it changes |
 | --- | --- | --- |
 | `cfg.UpdateClient` | `@ClientId`, `@ClientCode`, `@DisplayName` | The code and display name of a client. The client keeps its identifier. |
-| `cfg.UpdateServer` | `@ClientId`, `@ServerName` | The name of the client's server. The connections of the same client move to the new name in the same transaction, so they never disagree. |
+| `cfg.UpdateServer` | `@ClientId`, `@ServerName` | The name of the client's server. The connections of the same client move to the new name in the same transaction, so they never disagree, and the moved connections become untested. |
 | `cfg.UpdateDatabase` | `@DatabaseId`, `@DatabaseName`, `@DatabaseRole`, `@EnvironmentCode` | The name, role and environment of a recorded database. |
-| `cfg.UpdateConnection` | `@ConnectionId`, `@ConnectionName`, `@ServerName`, `@DatabaseName`, `@AuthenticationMethod`, `@CredentialRef` | Every field of a recorded connection. |
+| `cfg.UpdateConnection` | `@ConnectionId`, `@ConnectionName`, `@ServerName`, `@DatabaseName`, `@AuthenticationMethod`, `@CredentialRef`, `@DatabaseEngine`, `@Port`, `@LoginName`, `@RequiresEncryption`, `@AllowUntrustedCertificate` | Every field of a recorded connection. An optional argument left out takes its default, as in `cfg.AddConnection`. Changing a value used to reach the database clears the latest test result. |
 | `cfg.UpdateEnvironment` | `@EnvironmentCode`, `@EnvironmentName`, `@SortOrder` | The display name and sort order of `DEV`, `QA` or `PROD`. The code never changes, and no environment can be added or removed. |
 
 ```sql
@@ -63,9 +68,74 @@ EXEC cfg.UpdateServer @ClientId = @ClientId, @ServerName = N'acme-sql02';
 EXEC cfg.UpdateDatabase @DatabaseId = @DatabaseId, @DatabaseName = N'Acme_DWH_QA', @DatabaseRole = 'WAREHOUSE', @EnvironmentCode = 'QA';
 EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM',
      @ServerName = N'acme-sql02', @DatabaseName = N'CRM',
-     @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login';
+     @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader', @CredentialRef = N'keyvault://acme-kv/crm-login';
 EXEC cfg.UpdateEnvironment @EnvironmentCode = 'QA', @EnvironmentName = N'Quality Assurance', @SortOrder = 2;
 ```
+
+## Connections
+
+A connection describes how to reach one database. Recording it never connects to anything: a connection can be recorded for a database that does not exist yet. The web application can test it (see [web-application.md](web-application.md)); the test only reads from the target.
+
+| Column | Values | Default |
+| --- | --- | --- |
+| `DatabaseEngine` | `SQL Server` or `PostgreSQL`, spelled as in `meta.Source.SourceType`. | `SQL Server` |
+| `ServerName` | Host name or address of the server. Not blank. | |
+| `Port` | 1 to 65535, or `NULL` for the engine's default port: 1433 for SQL Server, 5432 for PostgreSQL. | `NULL` |
+| `DatabaseName` | The database to open, or `NULL` for the engine's default: the login's default database on SQL Server, `postgres` on PostgreSQL. | `NULL` |
+| `AuthenticationMethod` | See the table below. | |
+| `LoginName` | The user name for `Secret` authentication. Required and not blank for `Secret`, and must be `NULL` for the other methods. A login name is not a secret. | `NULL` |
+| `CredentialRef` | For `Secret`, a reference to where the password is kept, such as `keyvault://vault/secret`. Never the password itself. | `NULL` |
+| `RequiresEncryption` | `1` to encrypt the connection (SQL Server `encrypt`, PostgreSQL `ssl`). | `1` |
+| `AllowUntrustedCertificate` | `1` to accept the server certificate without validating it, for example a self-signed one (SQL Server `trustServerCertificate`, PostgreSQL `rejectUnauthorized = false`). | `0` |
+
+Authentication methods allowed by engine:
+
+| Method | SQL Server | PostgreSQL | Meaning |
+| --- | --- | --- | --- |
+| `Secret` | yes | yes | Login name and password. The password is never stored: `CredentialRef` says where it is kept. |
+| `Integrated` | yes | no | Windows authentication. The web application tests it through NTLM with a domain account typed for the test. |
+| `ManagedIdentity` | yes | yes | An Azure managed identity. Recordable, but not testable yet. |
+
+### Latest test result
+
+Each connection keeps the result of its latest test, and only the latest:
+
+| Column | Meaning |
+| --- | --- |
+| `LastTestedTs` | When the test ran, in UTC. `NULL` means the connection is untested. |
+| `LastTestStatus` | `Succeeded` or `Failed`. |
+| `LastTestFailureCategory` | For a failed test only: `Unreachable`, `LoginFailed`, `DatabaseNotFound`, `Timeout`, `Encryption`, `UnsupportedAuthentication` or `Other`. |
+| `LastTestMessage` | The server version on success, or a short message without secrets on failure. |
+
+A new connection is untested. The result is cleared, and the connection becomes untested again, when any value used to reach the database changes through `cfg.UpdateConnection`: the engine, server, port, database, authentication method, login name, credential reference or either encryption option. The comparison is case-sensitive. Renaming the connection alone keeps the result. `cfg.UpdateServer` clears it on the connections it moves to the new server name.
+
+### Validating and recording tests
+
+| Procedure | Arguments | What it does |
+| --- | --- | --- |
+| `cfg.ValidateConnection` | The arguments of `cfg.AddConnection`, without `@ConnectionId` | Checks the values under exactly the rules of `cfg.AddConnection` and raises the same error, but records nothing: it runs `AddConnection` in a transaction (or a savepoint inside the caller's transaction) that is always rolled back. Used before testing values that have not been saved. |
+| `cfg.RecordConnectionTest` | `@ConnectionId`, `@Succeeded`, `@FailureCategory`, `@Message`, optional `@TestedTs` | Replaces the latest test result. `@TestedTs` defaults to the current UTC time. A failed test needs a known category and a successful one has none. |
+
+```sql
+EXEC cfg.ValidateConnection @ClientCode = 'ACME', @ConnectionName = N'Shop reporting',
+     @DatabaseEngine = 'PostgreSQL', @ServerName = N'shop-pg01', @DatabaseName = N'shop_reporting',
+     @AuthenticationMethod = 'Integrated';
+-- Msg 51028: Authentication method 'Integrated' is not allowed for database engine 'PostgreSQL'. Use Secret or ManagedIdentity.
+
+DECLARE @ShopId INT = (SELECT [ConnectionId] FROM cfg.Connection WHERE [ConnectionName] = N'Shop');
+EXEC cfg.RecordConnectionTest @ConnectionId = @ShopId, @Succeeded = 0,
+     @FailureCategory = 'LoginFailed', @Message = N'The server refused the login for user ''shop_reader''.';
+```
+
+### Upgrading databases recorded before these columns
+
+The deployment adds the new columns with their defaults, so existing connections become SQL Server connections with encryption on, no port and no test result. Existing `Secret` connections had no login name, which the new rule requires: the post-deployment script sets it to the **connection name** as a placeholder and prints how many rows it filled:
+
+```
+Post-deployment: 2 Secret connection(s) had no login name; it was set to the connection name. Review and correct them.
+```
+
+Review those connections and put the real login name in place, on the edit page or with `cfg.UpdateConnection`.
 
 ## Removing records
 
@@ -81,8 +151,12 @@ Remove in that order: sources first (in `meta`), then connections and databases,
 ```sql
 DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
 
-DECLARE @ConnectionId INT = (SELECT [ConnectionId] FROM cfg.Connection WHERE [ClientId] = @ClientId AND [ConnectionName] = N'CRM');
-EXEC cfg.DeleteConnection @ConnectionId = @ConnectionId;
+DECLARE @ConnectionId INT = (SELECT MIN([ConnectionId]) FROM cfg.Connection WHERE [ClientId] = @ClientId);
+WHILE @ConnectionId IS NOT NULL
+BEGIN
+    EXEC cfg.DeleteConnection @ConnectionId = @ConnectionId;
+    SET @ConnectionId = (SELECT MIN([ConnectionId]) FROM cfg.Connection WHERE [ClientId] = @ClientId);
+END;
 
 DECLARE @DatabaseId INT = (SELECT MIN([DatabaseId]) FROM cfg.ClientDatabase WHERE [ClientId] = @ClientId);
 WHILE @DatabaseId IS NOT NULL
@@ -117,6 +191,9 @@ The `cfg` procedures raise two blocks of errors.
 | `51024` | The server name of a connection is blank. |
 | `51025` | The authentication method is unknown. |
 | `51026` | The connection name is blank. |
+| `51027` | The database engine is not supported (only `SQL Server` and `PostgreSQL`). |
+| `51028` | The authentication method is not allowed for the database engine (`Integrated` on PostgreSQL). |
+| `51029` | The port is not a number from 1 to 65535. |
 | `51030` | `AddDatabase`: the client does not exist. |
 | `51031` | The client has no server recorded yet. |
 | `51032` | The database role is unknown. |
@@ -132,6 +209,10 @@ The `cfg` procedures raise two blocks of errors.
 | `51060` | The client cannot be removed: it still has a server, databases, connections or sources. |
 | `51061` | The server cannot be removed: the client still has databases or connections. |
 | `51062` | The connection cannot be removed: sources still use it. |
+| `51080` | A `Secret` connection has no login name or a blank one, or another method was given a login name. |
+| `51083` | `RecordConnectionTest`: the test result is not valid (a failure without a known category, or a success with one). |
+
+`51081` and `51082` are not raised by the database: the web backend uses them for test credentials (see [web-application.md](web-application.md)).
 
 `519xx`: the record to change or remove does not exist.
 

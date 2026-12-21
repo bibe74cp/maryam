@@ -3,7 +3,10 @@
 
 import {
   AUTHENTICATION_METHODS,
+  AUTHENTICATION_METHODS_BY_ENGINE,
+  DATABASE_ENGINES,
   DATABASE_ROLES,
+  DEFAULT_PORTS,
   ENVIRONMENT_CODES,
   type Client,
   type EnvironmentRecord,
@@ -49,8 +52,46 @@ export function environmentOptions(environments: EnvironmentRecord[] = []): Opti
   }));
 }
 
-export function authenticationMethodOptions(): Option[] {
-  return AUTHENTICATION_METHODS.map((method) => ({ value: method, label: method }));
+const AUTHENTICATION_METHOD_LABELS: Record<string, string> = {
+  Secret: 'User and password (Secret)',
+  Integrated: 'Windows integrated (Integrated)',
+  ManagedIdentity: 'Managed identity (ManagedIdentity)',
+};
+
+export function authenticationMethodLabel(method: string): string {
+  return AUTHENTICATION_METHOD_LABELS[method] ?? method;
+}
+
+// The methods allowed for an engine; without a known engine, every method.
+export function authenticationMethodsFor(engine?: string): readonly string[] {
+  return (engine !== undefined && AUTHENTICATION_METHODS_BY_ENGINE[engine]) || AUTHENTICATION_METHODS;
+}
+
+export function authenticationMethodOptions(engine?: string): Option[] {
+  return authenticationMethodsFor(engine).map((method) => ({ value: method, label: authenticationMethodLabel(method) }));
+}
+
+export function databaseEngineOptions(): Option[] {
+  return DATABASE_ENGINES.map((engine) => ({ value: engine, label: engine }));
+}
+
+export function defaultPort(engine: string): number | undefined {
+  return DEFAULT_PORTS[engine];
+}
+
+const FAILURE_CATEGORY_LABELS: Record<string, string> = {
+  Unreachable: 'Server unreachable',
+  LoginFailed: 'Login failed',
+  DatabaseNotFound: 'Database not found',
+  Timeout: 'Timeout',
+  Encryption: 'Encryption or certificate problem',
+  UnsupportedAuthentication: 'Authentication method not testable yet',
+  Other: 'Other error',
+};
+
+export function failureCategoryLabel(category: string | null): string {
+  if (category === null) return '';
+  return FAILURE_CATEGORY_LABELS[category] ?? category;
 }
 
 // Names of the recorded servers offered as suggestions when a connection names its server; each client

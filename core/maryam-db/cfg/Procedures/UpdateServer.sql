@@ -1,5 +1,5 @@
 -- Renames the server of a client. The connections of the same client move to the new name in the same
--- transaction, because they describe that server.
+-- transaction, because they describe that server, and the moved connections become untested.
 CREATE PROCEDURE [cfg].[UpdateServer]
     @ClientId   INT,
     @ServerName NVARCHAR (256)
@@ -37,8 +37,13 @@ BEGIN
         SET [ServerName] = @ServerName
         WHERE [ClientId] = @ClientId;
 
+        -- A connection that moves to another server name no longer matches its latest test: it becomes untested.
         UPDATE [cfg].[Connection]
-        SET [ServerName] = @ServerName
+        SET [ServerName] = @ServerName,
+            [LastTestedTs] = CASE WHEN [ServerName] = @ServerName COLLATE Latin1_General_BIN2 THEN [LastTestedTs] END,
+            [LastTestStatus] = CASE WHEN [ServerName] = @ServerName COLLATE Latin1_General_BIN2 THEN [LastTestStatus] END,
+            [LastTestFailureCategory] = CASE WHEN [ServerName] = @ServerName COLLATE Latin1_General_BIN2 THEN [LastTestFailureCategory] END,
+            [LastTestMessage] = CASE WHEN [ServerName] = @ServerName COLLATE Latin1_General_BIN2 THEN [LastTestMessage] END
         WHERE [ClientId] = @ClientId;
 
         IF @OwnTransaction = 1

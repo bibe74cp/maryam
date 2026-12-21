@@ -25,6 +25,8 @@ export interface AuthStore {
 declare module 'fastify' {
   interface FastifyRequest {
     user?: AuthenticatedUser;
+    // The SHA-256 hash of the session token of a signed-in request: identifies the session without the token.
+    sessionTokenHash?: Buffer;
   }
 }
 
@@ -72,11 +74,13 @@ export function registerAuth(app: FastifyInstance, { store, sessionTtlHours }: A
       return reply.code(401).send({ error: AUTHENTICATION_REQUIRED_MESSAGE });
     }
     await store.deleteExpiredSessions();
-    const user = await store.findSession(hashSessionToken(token));
+    const tokenHash = hashSessionToken(token);
+    const user = await store.findSession(tokenHash);
     if (!user) {
       return reply.code(401).send({ error: AUTHENTICATION_REQUIRED_MESSAGE });
     }
     request.user = user;
+    request.sessionTokenHash = tokenHash;
   });
 
   app.post('/api/auth/login', async (request, reply) => {

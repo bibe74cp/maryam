@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  authenticationMethodLabel,
   authenticationMethodOptions,
+  authenticationMethodsFor,
   bySortOrder,
+  databaseEngineOptions,
+  defaultPort,
+  failureCategoryLabel,
   clientOptions,
   databaseRoleLabel,
   databaseRoleOptions,
@@ -57,4 +62,27 @@ test('server suggestions list each recorded server name once', () => {
       { value: 'sql-globex-01', label: 'server of client globex' },
     ],
   );
+});
+
+test('engines are SQL Server and PostgreSQL, each with its default port', () => {
+  assert.deepEqual(databaseEngineOptions().map((option) => option.value), ['SQL Server', 'PostgreSQL']);
+  assert.equal(defaultPort('SQL Server'), 1433);
+  assert.equal(defaultPort('PostgreSQL'), 5432);
+  assert.equal(defaultPort('Oracle'), undefined);
+});
+
+test('authentication methods follow the engine: PostgreSQL offers only Secret and ManagedIdentity', () => {
+  assert.deepEqual(authenticationMethodsFor('PostgreSQL'), ['Secret', 'ManagedIdentity']);
+  assert.deepEqual(authenticationMethodOptions('PostgreSQL').map((option) => option.value), ['Secret', 'ManagedIdentity']);
+  assert.deepEqual(authenticationMethodOptions('SQL Server').map((option) => option.value), ['Secret', 'Integrated', 'ManagedIdentity']);
+  assert.deepEqual(authenticationMethodsFor('Oracle'), ['Secret', 'ManagedIdentity', 'Integrated']);
+  assert.equal(authenticationMethodLabel('Secret'), 'User and password (Secret)');
+  assert.equal(authenticationMethodLabel('Integrated'), 'Windows integrated (Integrated)');
+});
+
+test('failure categories have readable labels', () => {
+  assert.equal(failureCategoryLabel('LoginFailed'), 'Login failed');
+  assert.equal(failureCategoryLabel('Encryption'), 'Encryption or certificate problem');
+  assert.equal(failureCategoryLabel('Something'), 'Something');
+  assert.equal(failureCategoryLabel(null), '');
 });

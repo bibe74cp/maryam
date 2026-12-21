@@ -1,32 +1,108 @@
 ---
+// The connection wizard: four steps on one page. Each submission carries the non-secret values of every step
+// (the current step's as fields, the others as hidden inputs) and the step it came from; the button pressed says
+// where to go. The test credential is asked for on the review step only, sent once and never rendered back.
 import AppLayout from '../../layouts/AppLayout.astro';
+import CheckboxField from '../../components/CheckboxField.astro';
 import FormError from '../../components/FormError.astro';
+import PasswordField from '../../components/PasswordField.astro';
 import SelectField from '../../components/SelectField.astro';
+import TestOutcomePanel from '../../components/TestOutcomePanel.astro';
 import TextField from '../../components/TextField.astro';
 import { isUnauthorized } from '../../lib/api-error.ts';
 import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
-import type { Client, ServerRecord } from '../../lib/configuration.ts';
-import { connectionFormFromRequest, connectionInput, emptyConnectionForm, withoutCredentialRef } from '../../lib/crud-forms.ts';
+import type { Client, ServerRecord, TestOutcome } from '../../lib/configuration.ts';
+import { isTestable } from '../../lib/connection-display.ts';
+import {
+  checkStep,
+  credentialFieldsFor,
+  emptyWizardValues,
+  hiddenFields,
+  normalizeForMethod,
+  parseAction,
+  parseStep,
+  saveNote,
+  stepForErrorCode,
+  testCredentialFromRequest,
+  WIZARD_STEPS,
+  wizardValuesFromRequest,
+  type WizardStep,
+} from '../../lib/connection-wizard.ts';
+import { connectionInput, withoutCredentialRef } from '../../lib/crud-forms.ts';
+import { fieldText } from '../../lib/forms.ts';
 import { loginLocation } from '../../lib/next-path.ts';
-import { authenticationMethodOptions, clientOptions, serverSuggestions } from '../../lib/options.ts';
+import {
+  authenticationMethodLabel,
+  authenticationMethodOptions,
+  clientOptions,
+  databaseEngineOptions,
+  defaultPort,
+  serverSuggestions,
+} from '../../lib/options.ts';
 import { connectionPaths } from '../../lib/records.ts';
 
 const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
 
-let values = emptyConnectionForm();
+let step: WizardStep = 1;
+let values = emptyWizardValues();
 let error: string | undefined;
+let outcome: TestOutcome | undefined;
+let testedTs: string | undefined;
+
+// The light checks of steps 1 to 3, before anything is sent to the backend from the review step.
+function firstProblem() {
+  for (const earlier of [1, 2, 3] as const) {
+    const problem = checkStep(earlier, values);
+    if (problem) return problem;
+  }
+  return undefined;
+}
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
-  values = connectionFormFromRequest(form);
-  const result = await client.createConnection(connectionInput(values));
-  if (result.ok) return Astro.redirect(connectionPaths.detail(result.value.connectionId), 303);
-  if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
-  error = result.error.message;
-  values = withoutCredentialRef(values);
+  const from = parseStep(fieldText(form, 'step'));
+  const action = parseAction(fieldText(form, 'action'));
+  values = normalizeForMethod(wizardValuesFromRequest(form));
+  step = from;
+
+  if (action.kind === 'back') step = from > 1 ? ((from - 1) as WizardStep) : 1;
+  else if (action.kind === 'goto') step = action.step;
+  else if (action.kind === 'next') {
+    const problem = checkStep(from, values);
+    if (problem) error = problem.message;
+    else step = from < 4 ? ((from + 1) as WizardStep) : 4;
+  } else {
+    const problem = firstProblem();
+    if (problem) {
+      step = problem.step;
+      error = problem.message;
+    } else if (action.kind === 'test') {
+      const result = await client.testUnsavedConnection(
+        connectionInput(values),
+        testCredentialFromRequest(form, values.authenticationMethod),
+      );
+      if (result.ok) {
+        outcome = result.value.outcome;
+        testedTs = result.value.testedTs;
+        step = 4;
+      } else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+      else {
+        step = stepForErrorCode(result.error.code);
+        error = result.error.message;
+        if (result.error.code === '51022') values = withoutCredentialRef(values);
+      }
+    } else {
+      const result = await client.createConnection(connectionInput(values));
+      if (result.ok) return Astro.redirect(connectionPaths.detail(result.value.connectionId), 303);
+      if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+      step = stepForErrorCode(result.error.code);
+      error = result.error.message;
+      if (result.error.code === '51022') values = withoutCredentialRef(values);
+    }
+  }
 }
 
-// The selectors and server suggestions are filled from stored records, also when a submission is shown again.
+// The selectors and server suggestions are filled from stored records on every step.
 let clients: Client[] = [];
 const clientList = await client.listClients();
 if (clientList.ok) clients = clientList.value;
@@ -34,23 +110,50 @@ else if (isUnauthorized(clientList.error)) return Astro.redirect(loginLocation(A
 else error ??= clientList.error.message;
 
 let servers: ServerRecord[] = [];
-const serverList = await client.listServers();
-if (serverList.ok) servers = serverList.value;
-else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
-else error ??= serverList.error.message;
+if (step === 2) {
+  const serverList = await client.listServers();
+  if (serverList.ok) servers = serverList.value;
+  else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else error ??= serverList.error.message;
+}
+
+const port = defaultPort(values.databaseEngine);
+const credentialFields = credentialFieldsFor(values.authenticationMethod);
+const clientLabel = clients.find((candidate) => candidate.clientCode === values.clientCode)?.displayName;
+
+const defaultAction = step < 4 ? 'next' : isTestable(values.authenticationMethod) ? 'test' : 'save';
+
+const buttonPrimary = 'rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted';
+const buttonSecondary = 'rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2';
+const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
 ---
 
 <AppLayout title="New connection · Maryam">
   <h1 class="text-2xl font-semibold tracking-tight">New connection</h1>
   <p class="mt-2 text-sm text-muted">
-    A connection names a server for a client and, optionally, one of its recorded databases.
+    A connection describes how to reach one database of a client. You can test it before saving, or save it untested
+    and test it later: a connection can be recorded before its database exists.
   </p>
 
-  <FormError message={error} />
+  <ol class="mt-6 grid gap-2 sm:grid-cols-4" aria-label="Steps">
+    {
+      WIZARD_STEPS.map(({ step: number, title }) => (
+        <li
+          data-step={number}
+          aria-current={number === step ? 'step' : undefined}
+          class={`rounded-lg border px-3 py-2 text-sm ${number === step ? 'border-brand font-semibold text-body' : 'border-edge text-muted'}`}
+        >
+          {number}. {title}
+        </li>
+      ))
+    }
+  </ol>
+
+  <div class="mt-6"><FormError message={error} /></div>
 
   {
     clients.length === 0 ? (
-      <p class="mt-6 text-muted">
+      <p class="text-muted">
         There are no clients to record a connection for yet.{' '}
         <a href="/clients/new" class="font-medium text-body underline underline-offset-2">
           Create a client first
@@ -58,52 +161,204 @@ else error ??= serverList.error.message;
         .
       </p>
     ) : (
-      <form method="post" action="/connections/new" class="mt-6 space-y-4">
-        <SelectField
-          name="clientCode"
-          label="Client"
-          value={values.clientCode}
-          options={clientOptions(clients)}
-          required
-          blankLabel="Choose a client"
-          autofocus
-        />
-        <TextField name="connectionName" label="Connection name" value={values.connectionName} required />
-        <TextField
-          name="serverName"
-          label="Server name"
-          value={values.serverName}
-          required
-          suggestions={serverSuggestions(servers)}
-          hint="Type a server name or pick one recorded for a client."
-        />
-        <TextField
-          name="databaseName"
-          label="Database name"
-          value={values.databaseName}
-          hint="Optional. Leave empty to connect to the server without naming a database."
-        />
-        <SelectField
-          name="authenticationMethod"
-          label="Authentication method"
-          value={values.authenticationMethod}
-          options={authenticationMethodOptions()}
-          required
-        />
-        <TextField
-          name="credentialRef"
-          label="Credential reference"
-          value={values.credentialRef}
-          hint="Only for Secret authentication: a reference such as keyvault://vault-name/secret-name. Never enter the secret itself."
-        />
-        <div class="flex flex-wrap items-center gap-3 pt-2">
-          <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
-            Create connection
-          </button>
-          <a
-            href={connectionPaths.list}
-            class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
-          >
+      <form method="post" action="/connections/new" class="space-y-4" data-wizard-step={step}>
+        <input type="hidden" name="step" value={String(step)} />
+        {/* The first submit button is what Enter presses: Next on steps 1 to 3, Test (or Save) on the review step. */}
+        <button type="submit" name="action" value={defaultAction} class="sr-only" tabindex="-1" aria-hidden="true">
+          {defaultAction}
+        </button>
+        {hiddenFields(values, step).map((field) => (
+          <input type="hidden" name={field.name} value={field.value} />
+        ))}
+
+        {step === 1 && (
+          <>
+            <SelectField
+              name="clientCode"
+              label="Client"
+              value={values.clientCode}
+              options={clientOptions(clients)}
+              required
+              blankLabel="Choose a client"
+              autofocus
+            />
+            <TextField name="connectionName" label="Connection name" value={values.connectionName} required />
+            <SelectField
+              name="databaseEngine"
+              label="Database engine"
+              value={values.databaseEngine}
+              options={databaseEngineOptions()}
+              required
+              hint="The authentication methods offered later depend on the engine."
+            />
+          </>
+        )}
+
+        {step === 2 && (
+          <>
+            <TextField
+              name="serverName"
+              label="Server name"
+              value={values.serverName}
+              required
+              autofocus
+              suggestions={serverSuggestions(servers)}
+              hint="The host name or address, as the Maryam backend container reaches it. Type one or pick a server recorded for a client."
+            />
+            <TextField
+              name="port"
+              label="Port"
+              value={values.port}
+              placeholder={port === undefined ? '' : String(port)}
+              hint={`Optional. Leave empty for the default port of ${values.databaseEngine}${port === undefined ? '' : `: ${port}`}.`}
+            />
+            <TextField
+              name="databaseName"
+              label="Database name"
+              value={values.databaseName}
+              hint={
+                values.databaseEngine === 'PostgreSQL'
+                  ? 'Optional. Leave empty to connect to the postgres database.'
+                  : "Optional. Leave empty to connect to the login's default database."
+              }
+            />
+            <CheckboxField
+              name="requiresEncryption"
+              label="Use encryption"
+              checked={values.requiresEncryption}
+              hint="Encrypt the connection (TLS). Recommended."
+            />
+            <CheckboxField
+              name="allowUntrustedCertificate"
+              label="Trust the server certificate without validating it"
+              checked={values.allowUntrustedCertificate}
+              hint="Only for servers with a self-signed certificate, such as a development server."
+            />
+          </>
+        )}
+
+        {step === 3 && (
+          <>
+            <SelectField
+              name="authenticationMethod"
+              label="Authentication method"
+              value={values.authenticationMethod}
+              options={authenticationMethodOptions(values.databaseEngine)}
+              required
+              autofocus
+              hint={
+                values.databaseEngine === 'PostgreSQL'
+                  ? 'PostgreSQL connections use a user and password or a managed identity.'
+                  : 'Windows integrated authentication is tested with a domain account you type for each test.'
+              }
+            />
+            <TextField
+              name="loginName"
+              label="Login name"
+              value={values.loginName}
+              hint="Only for user and password (Secret): the user name the connection signs in with. It is not a secret."
+            />
+            <TextField
+              name="credentialRef"
+              label="Credential reference"
+              value={values.credentialRef}
+              hint="Only for user and password (Secret): where the password is kept, such as keyvault://vault-name/secret-name. Never enter the password itself."
+            />
+          </>
+        )}
+
+        {step === 4 && (
+          <>
+            <dl class="divide-y divide-edge rounded-xl border border-edge bg-surface px-4 shadow-sm" data-review>
+              <div class="grid grid-cols-3 gap-4 py-3">
+                <dt class="text-sm text-muted">Client, name and engine</dt>
+                <dd class="col-span-2 text-body">
+                  {values.clientCode}
+                  {clientLabel ? ` — ${clientLabel}` : ''} · {values.connectionName} · {values.databaseEngine}{' '}
+                  <button type="submit" name="action" value="goto-1" formnovalidate class={buttonLink}>
+                    Change
+                  </button>
+                </dd>
+              </div>
+              <div class="grid grid-cols-3 gap-4 py-3">
+                <dt class="text-sm text-muted">Server and database</dt>
+                <dd class="col-span-2 text-body">
+                  {values.serverName}:{values.port || `${port ?? ''} (default)`} · {values.databaseName || 'default database'} ·{' '}
+                  {values.requiresEncryption ? 'encrypted' : 'not encrypted'}
+                  {values.allowUntrustedCertificate ? ', certificate trusted without validation' : ''}{' '}
+                  <button type="submit" name="action" value="goto-2" formnovalidate class={buttonLink}>
+                    Change
+                  </button>
+                </dd>
+              </div>
+              <div class="grid grid-cols-3 gap-4 py-3">
+                <dt class="text-sm text-muted">Authentication</dt>
+                <dd class="col-span-2 text-body">
+                  {authenticationMethodLabel(values.authenticationMethod)}
+                  {values.authenticationMethod === 'Secret' && ` · login ${values.loginName || '(none)'} · ${values.credentialRef || '(no reference)'}`}{' '}
+                  <button type="submit" name="action" value="goto-3" formnovalidate class={buttonLink}>
+                    Change
+                  </button>
+                </dd>
+              </div>
+            </dl>
+
+            <section class="rounded-xl border border-edge bg-surface-2 px-4 py-4" aria-labelledby="test-heading">
+              <h2 id="test-heading" class="font-semibold text-body">Test before saving (optional)</h2>
+              {isTestable(values.authenticationMethod) ? (
+                <div class="mt-3 space-y-4">
+                  <p class="text-sm text-muted">
+                    The test connects from the Maryam backend and only reads the server version. What you type here is
+                    used for this test only: it is never stored, and you type it again for every test.
+                  </p>
+                  {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" />}
+                  {credentialFields.includes('windowsUserName') && (
+                    <TextField name="windowsUserName" label="Windows user name" autocomplete="off" />
+                  )}
+                  {credentialFields.includes('password') && <PasswordField name="password" label="Password" />}
+                </div>
+              ) : (
+                <p class="mt-2 text-sm text-muted" data-not-testable>
+                  Managed identity connections cannot be tested yet. You can save this connection untested.
+                </p>
+              )}
+            </section>
+
+            {outcome && <TestOutcomePanel outcome={outcome} testedTs={testedTs} />}
+            {outcome && !outcome.succeeded && (
+              <p class="text-sm text-muted">
+                To correct a value, use “Change” next to it above: every value is kept, except the password.
+              </p>
+            )}
+
+            <p class="text-sm text-body" data-save-note>
+              {saveNote(outcome)}
+            </p>
+          </>
+        )}
+
+        <div class="flex flex-row-reverse flex-wrap items-center justify-end gap-3 pt-2">
+          {step < 4 && (
+            <button type="submit" name="action" value="next" class={buttonPrimary}>
+              Next
+            </button>
+          )}
+          {step === 4 && (
+            <button type="submit" name="action" value="save" formnovalidate class={buttonPrimary}>
+              Save connection
+            </button>
+          )}
+          {step === 4 && isTestable(values.authenticationMethod) && (
+            <button type="submit" name="action" value="test" class={buttonSecondary}>
+              Test connection
+            </button>
+          )}
+          {step > 1 && (
+            <button type="submit" name="action" value="back" formnovalidate class={buttonSecondary}>
+              Back
+            </button>
+          )}
+          <a href={connectionPaths.list} class={buttonSecondary}>
             Cancel
           </a>
         </div>

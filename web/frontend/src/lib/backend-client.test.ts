@@ -150,3 +150,31 @@ test('me reports the signed-in user or the 401', async () => {
   assert.equal(result.error.status, 401);
   assert.equal(anonymous.calls[0].headers.cookie, undefined);
 });
+
+test('connection tests post the values and the credential once, with a longer time limit', async () => {
+  const outcome = { succeeded: false, category: 'LoginFailed', message: 'The server refused the login.' };
+  const fake = fakeFetch(200, { outcome, testedTs: '2026-12-21T10:00:00.000Z' });
+  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', fake.fetchImpl);
+  const input = {
+    clientCode: 'acme',
+    connectionName: 'crm',
+    databaseEngine: 'SQL Server',
+    serverName: 'sqlserver',
+    port: null,
+    databaseName: null,
+    authenticationMethod: 'Secret',
+    loginName: 'sa',
+    credentialRef: 'env://SA',
+    requiresEncryption: true,
+    allowUntrustedCertificate: true,
+  };
+  const unsaved = await client.testUnsavedConnection(input, { password: 'Pa55word!' });
+  assert.deepEqual(unsaved, { ok: true, value: { outcome, testedTs: '2026-12-21T10:00:00.000Z' } });
+  assert.equal(fake.calls[0].url, 'http://backend:3000/api/connections/test');
+  assert.equal(fake.calls[0].method, 'POST');
+  assert.deepEqual(JSON.parse(fake.calls[0].body ?? 'null'), { ...input, password: 'Pa55word!' });
+
+  await client.testSavedConnection(12, { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
+  assert.equal(fake.calls[1].url, 'http://backend:3000/api/connections/12/test');
+  assert.deepEqual(JSON.parse(fake.calls[1].body ?? 'null'), { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
+});

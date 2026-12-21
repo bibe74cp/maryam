@@ -1,6 +1,8 @@
 // The five configuration records and the store the API routes read and write them through.
 // Every write calls a cfg procedure with typed parameters, so the rules and messages stay in SQL.
 
+import type { TestOutcome } from './connection-test/types.js';
+
 export interface Client {
   clientId: number;
   clientCode: string;
@@ -22,15 +24,34 @@ export interface ClientDatabaseRecord {
   environmentCode: string | null;
 }
 
+// The latest test of a saved connection. Metadata only: the message holds no secret.
+export interface ConnectionTestResult {
+  // ISO 8601, UTC.
+  testedTs: string;
+  status: 'Succeeded' | 'Failed';
+  failureCategory: string | null;
+  // The server version on success, a message without secrets on failure.
+  message: string | null;
+}
+
 export interface ConnectionRecord {
   connectionId: number;
   clientId: number;
   clientCode: string;
   connectionName: string;
+  databaseEngine: string;
   serverName: string;
+  // null means the engine's default port.
+  port: number | null;
   databaseName: string | null;
   authenticationMethod: string;
+  // Set for Secret authentication only. Not a secret.
+  loginName: string | null;
   credentialRef: string | null;
+  requiresEncryption: boolean;
+  allowUntrustedCertificate: boolean;
+  // null when the connection is untested.
+  lastTest: ConnectionTestResult | null;
 }
 
 export interface EnvironmentRecord {
@@ -67,22 +88,25 @@ export interface ClientDatabaseChange {
   environmentCode: string | null;
 }
 
-export interface ConnectionInput {
-  clientCode: string | null;
+// The values a connection is recorded with; the stored procedures apply the rules to them.
+export interface ConnectionValues {
   connectionName: string | null;
+  databaseEngine: string | null;
   serverName: string | null;
+  port: number | null;
   databaseName: string | null;
   authenticationMethod: string | null;
+  loginName: string | null;
   credentialRef: string | null;
+  requiresEncryption: boolean;
+  allowUntrustedCertificate: boolean;
 }
 
-export interface ConnectionChange {
-  connectionName: string | null;
-  serverName: string | null;
-  databaseName: string | null;
-  authenticationMethod: string | null;
-  credentialRef: string | null;
+export interface ConnectionInput extends ConnectionValues {
+  clientCode: string | null;
 }
+
+export type ConnectionChange = ConnectionValues;
 
 export interface EnvironmentChange {
   environmentName: string | null;
@@ -117,6 +141,10 @@ export interface ConfigurationStore {
   addConnection(input: ConnectionInput): Promise<number>;
   updateConnection(connectionId: number, input: ConnectionChange): Promise<void>;
   deleteConnection(connectionId: number): Promise<void>;
+  // Applies the rules of addConnection and raises the same errors, without recording anything.
+  validateConnection(input: ConnectionInput): Promise<void>;
+  // Replaces the latest test result of a saved connection. testedTs defaults to now.
+  recordConnectionTest(connectionId: number, outcome: TestOutcome, testedTs?: Date): Promise<void>;
 
   // Ordered by sort order.
   listEnvironments(): Promise<EnvironmentRecord[]>;
