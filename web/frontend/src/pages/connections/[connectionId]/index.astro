@@ -33,26 +33,26 @@ if (notFound) Astro.response.status = 404;
       <section data-record="connection">
         <div class="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p class="text-sm text-slate-500">Connection</p>
+            <p class="text-sm text-muted">Connection</p>
             <h1 class="mt-1 text-2xl font-semibold tracking-tight">{record.connectionName}</h1>
           </div>
           <div class="flex gap-3">
             <a
               href={connectionPaths.edit(record.connectionId)}
-              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+              class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
             >
               Edit
             </a>
             <a
               href={connectionPaths.remove(record.connectionId)}
-              class="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-medium text-rose-700 shadow-sm hover:bg-rose-50"
+              class="rounded-lg border border-danger bg-surface px-4 py-2 text-sm font-medium text-danger shadow-sm hover:bg-surface-2"
             >
               Delete
             </a>
           </div>
         </div>
 
-        <dl class="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+        <dl class="mt-6 divide-y divide-edge rounded-xl border border-edge bg-surface px-4 shadow-sm">
           <DetailRow label="Client code" value={record.clientCode} />
           <DetailRow label="Connection name" value={record.connectionName} />
           <DetailRow label="Server name" value={record.serverName} />
@@ -61,7 +61,7 @@ if (notFound) Astro.response.status = 404;
           <DetailRow label="Credential reference" value={record.credentialRef} empty="Not used" />
         </dl>
 
-        <a href={connectionPaths.list} class="mt-6 inline-block text-sm font-medium text-slate-700 underline underline-offset-2">
+        <a href={connectionPaths.list} class="mt-6 inline-block text-sm font-medium text-body underline underline-offset-2">
           Back to connections
         </a>
       </section>

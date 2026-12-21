@@ -60,15 +60,15 @@ if (notFound) Astro.response.status = 404;
     values && !notFound && databaseId !== undefined && (
       <section>
         <h1 class="text-2xl font-semibold tracking-tight">Edit client database</h1>
-        <p class="mt-2 text-sm text-slate-600">
+        <p class="mt-2 text-sm text-muted">
           Change the name, role or environment. The client of a database cannot be changed.
         </p>
 
         <form method="post" action={clientDatabasePaths.edit(databaseId)} class="mt-6 space-y-4">
           <input type="hidden" name="clientCode" value={values.clientCode} />
           <div>
-            <p class="text-sm font-medium text-slate-700">Client</p>
-            <p class="mt-1 text-slate-900" data-client-code>{values.clientCode}</p>
+            <p class="text-sm font-medium text-body">Client</p>
+            <p class="mt-1 text-body" data-client-code>{values.clientCode}</p>
           </div>
           <TextField name="databaseName" label="Database name" value={values.databaseName} required autofocus />
           <SelectField
@@ -87,12 +87,12 @@ if (notFound) Astro.response.status = 404;
             hint="A warehouse needs an environment; a common Landing database has none."
           />
           <div class="flex flex-wrap items-center gap-3 pt-2">
-            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+            <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
               Save changes
             </button>
             <a
               href={clientDatabasePaths.detail(databaseId)}
-              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+              class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
             >
               Cancel
             </a>

@@ -20,12 +20,12 @@ const error = result.ok ? undefined : result.error.message;
     <h1 class="text-2xl font-semibold tracking-tight">Connections</h1>
     <a
       href="/connections/new"
-      class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-700"
+      class="rounded-lg bg-body px-4 py-2 text-sm font-medium text-surface shadow-sm hover:bg-muted"
     >
       New connection
     </a>
   </div>
-  <p class="mt-2 text-sm text-slate-600">
+  <p class="mt-2 text-sm text-muted">
     A connection links a client to a server and, optionally, one of its databases. Only a credential reference is stored, never a secret value.
   </p>
 
@@ -34,13 +34,13 @@ const error = result.ok ? undefined : result.error.message;
   {
     connections &&
       (connections.length === 0 ? (
-        <p class="mt-6 text-slate-600" data-empty>
+        <p class="mt-6 text-muted" data-empty>
           No connections recorded yet. Use “New connection” to add the first one.
         </p>
       ) : (
-        <div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table class="min-w-full divide-y divide-slate-200 text-sm">
-            <thead class="bg-slate-50 text-left text-slate-600">
+        <div class="mt-6 overflow-x-auto rounded-xl border border-edge bg-surface shadow-sm">
+          <table class="min-w-full divide-y divide-edge text-sm">
+            <thead class="bg-surface-2 text-left text-muted">
               <tr>
                 <th scope="col" class="px-4 py-3 font-medium">Client</th>
                 <th scope="col" class="px-4 py-3 font-medium">Connection name</th>
@@ -50,18 +50,18 @@ const error = result.ok ? undefined : result.error.message;
                 <th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-100">
+            <tbody class="divide-y divide-edge">
               {connections.map((record) => (
                 <tr data-connection-id={record.connectionId}>
-                  <td class="px-4 py-3 font-medium text-slate-900">{record.clientCode}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.connectionName}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.serverName}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.databaseName ?? '—'}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.authenticationMethod}</td>
+                  <td class="px-4 py-3 font-medium text-body">{record.clientCode}</td>
+                  <td class="px-4 py-3 text-body">{record.connectionName}</td>
+                  <td class="px-4 py-3 text-body">{record.serverName}</td>
+                  <td class="px-4 py-3 text-body">{record.databaseName ?? '—'}</td>
+                  <td class="px-4 py-3 text-body">{record.authenticationMethod}</td>
                   <td class="px-4 py-3 text-right">
                     <a
                       href={connectionPaths.detail(record.connectionId)}
-                      class="font-medium text-slate-900 underline underline-offset-2"
+                      class="font-medium text-body underline underline-offset-2"
                     >
                       Open
                     </a>

@@ -372,7 +372,7 @@ try {
         Ensure-Stack
         $login = Get-Http (Get-LoginUrl) -Anonymous
         Assert-True ($login.Status -eq 200) "The login page should answer 200, got $($login.Status)."
-        foreach ($class in 'max-w-sm', 'rounded-lg', 'bg-slate-900', 'bg-slate-50') {
+        foreach ($class in 'max-w-sm', 'rounded-lg', 'bg-body', 'bg-canvas') {
             Assert-True ($login.Body -match [regex]::Escape(".$class")) "The delivered stylesheet should define and use .$class."
         }
         Assert-True ($login.Body -match '<form method="post" action="/login"') 'The login form should post to /login.'
@@ -422,6 +422,45 @@ try {
         }
         Assert-True ($homePage.Body -match '<form method="post" action="/logout"') 'The layout should offer the sign-out form.'
         Assert-True ($homePage.Body -match '>\s*Sign out\s*<') 'The sign-out button should be labelled Sign out.'
+    }
+
+    Test-Case 'every page carries the logo, the favicon and the theme toggle' {
+        Ensure-Stack
+        foreach ($asset in 'favicon.svg', 'site.webmanifest') {
+            $response = Get-Http (Get-FrontendPageUrl $asset) -Anonymous
+            Assert-True ($response -and $response.Status -eq 200) "/$asset should be served without a session, got $(if ($response) { $response.Status } else { 'nothing' })."
+        }
+        $login = Get-Http (Get-LoginUrl) -Anonymous
+        Assert-True ($login.Status -eq 200) "The login page should answer 200 without a session, got $($login.Status)."
+        foreach ($page in @($login, (Get-Http (Get-FrontendUrl)))) {
+            Assert-True ($page.Body -match '<link rel="icon" type="image/svg\+xml" href="/favicon\.svg"') 'The page should link the SVG favicon.'
+            Assert-True ($page.Body -match '<link rel="manifest" href="/site\.webmanifest"') 'The page should link the web app manifest.'
+            Assert-True ($page.Body -match 'src="/_astro/logo-(?:mark|horizontal)[^"]*\.svg"') 'The page should show the Maryam logo.'
+            Assert-True ($page.Body -match 'data-theme-toggle[^>]*aria-label="Switch to (light|dark) theme"') 'The page should offer the theme toggle with an accessible label.'
+        }
+        Assert-True ($login.Body -match 'logo-mark' -and $login.Body -match 'class="theme-logo-light') 'The login page should show the mark in both theme variants.'
+        $homePage = Get-Http (Get-FrontendUrl)
+        Assert-True ($homePage.Body -match 'logo-horizontal[^"]*\.svg".*class="theme-logo-light') 'The signed-in header should show the horizontal lockup in the light variant.'
+        Assert-True ($homePage.Body -match 'logo-horizontal-dark[^"]*\.svg".*class="theme-logo-dark') 'The signed-in header should show the horizontal lockup in the dark variant.'
+    }
+
+    Test-Case 'the theme is resolved from the cookie and the toggle switches it' {
+        Ensure-Stack
+        $session = Connect-AppUser
+        foreach ($theme in 'dark', 'light') {
+            $page = Get-Http (Get-FrontendUrl) -Cookie "$session; theme=$theme"
+            Assert-True ($page.Status -eq 200) "The home page should answer 200 with theme=$theme, got $($page.Status)."
+            Assert-True ($page.Body -match "<html lang=`"en`" data-theme=`"$theme`"") "The page should carry data-theme=`"$theme`" when the cookie asks for it."
+        }
+        $unchosen = Get-Http (Get-FrontendUrl) -Cookie "$session; theme=sepia"
+        Assert-True ($unchosen.Body -match '<html lang="en">') 'An unknown theme cookie should leave the theme to the system preference.'
+        $anonymous = Get-Http (Get-LoginUrl) -Anonymous -Cookie 'theme=dark'
+        Assert-True ($anonymous.Body -match '<html lang="en" data-theme="dark">') 'An anonymous visitor should get the theme from the cookie too.'
+        # The toggle runs in the browser, so the check asserts the delivered script flips data-theme and writes the cookie.
+        $dark = Get-Http (Get-FrontendUrl) -Cookie "$session; theme=dark"
+        Assert-True ($dark.Body -match 'aria-label="Switch to light theme"') 'The toggle should offer to switch to the light theme while dark is active.'
+        Assert-True ($dark.Body -match "root\.dataset\.theme = next") 'The toggle script should flip the data-theme attribute.'
+        Assert-True ($dark.Body -match "'theme=' \+ next \+ '; Path=/; Max-Age=31536000; SameSite=Lax'") 'The toggle script should write the long-lived theme cookie.'
     }
 
     Test-Case 'a signed-in visitor is sent away from the login page' {

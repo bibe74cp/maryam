@@ -42,7 +42,7 @@ else error ??= serverList.error.message;
 
 <AppLayout title="New connection · Maryam">
   <h1 class="text-2xl font-semibold tracking-tight">New connection</h1>
-  <p class="mt-2 text-sm text-slate-600">
+  <p class="mt-2 text-sm text-muted">
     A connection names a server for a client and, optionally, one of its recorded databases.
   </p>
 
@@ -50,9 +50,9 @@ else error ??= serverList.error.message;
 
   {
     clients.length === 0 ? (
-      <p class="mt-6 text-slate-600">
+      <p class="mt-6 text-muted">
         There are no clients to record a connection for yet.{' '}
-        <a href="/clients/new" class="font-medium text-slate-900 underline underline-offset-2">
+        <a href="/clients/new" class="font-medium text-body underline underline-offset-2">
           Create a client first
         </a>
         .
@@ -97,12 +97,12 @@ else error ??= serverList.error.message;
           hint="Only for Secret authentication: a reference such as keyvault://vault-name/secret-name. Never enter the secret itself."
         />
         <div class="flex flex-wrap items-center gap-3 pt-2">
-          <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+          <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
             Create connection
           </button>
           <a
             href={connectionPaths.list}
-            class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+            class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
           >
             Cancel
           </a>

@@ -130,7 +130,7 @@ The system SHALL require a signed-in user to open the home page and the configur
 
 #### Scenario: Signed-in navigation
 - **WHEN** a signed-in user views a page of the application
-- **THEN** the page shows links to the home page and to the Client, ClientDatabase, Connection, Environment and Server lists, the signed-in username and a sign-out action
+- **THEN** the page shows the Maryam logo, a light/dark theme toggle, links to the home page and to the Client, ClientDatabase, Connection, Environment and Server lists, the signed-in username and a sign-out action
 
 #### Scenario: After signing out
 - **WHEN** a user signs out and then opens the home page or a configuration page

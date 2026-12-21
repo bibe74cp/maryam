@@ -1,5 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import logoMarkLight from '../assets/logo-mark.svg';
+import logoMarkDark from '../assets/logo-mark-dark.svg';
 import { backendBaseUrl, createBackendClient } from '../lib/backend-client.ts';
 import { applySetCookies } from '../lib/cookies.ts';
 import { fieldRaw, fieldText } from '../lib/forms.ts';
@@ -27,8 +29,12 @@ if (Astro.request.method === 'POST') {
 
 <Layout title="Sign in · Maryam">
   <div class="mx-auto max-w-sm">
+    <div class="mb-6">
+      <img src={logoMarkLight.src} alt="Maryam" width="32" height="32" class="theme-logo-light h-10 w-10" />
+      <img src={logoMarkDark.src} alt="Maryam" width="32" height="32" class="theme-logo-dark h-10 w-10" />
+    </div>
     <h1 class="text-2xl font-semibold tracking-tight">Sign in</h1>
-    <p class="mt-2 text-sm text-slate-600">Use the account created for you by an administrator.</p>
+    <p class="mt-2 text-sm text-muted">Use the account created for you by an administrator.</p>
 
     {
       error && (
@@ -41,7 +47,7 @@ if (Astro.request.method === 'POST') {
     <form method="post" action="/login" class="mt-6 space-y-4">
       <input type="hidden" name="next" value={next} />
       <div>
-        <label for="username" class="block text-sm font-medium text-slate-700">Username</label>
+        <label for="username" class="block text-sm font-medium text-body">Username</label>
         <input
           id="username"
           name="username"
@@ -50,23 +56,23 @@ if (Astro.request.method === 'POST') {
           autocomplete="username"
           required
           autofocus
-          class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm focus:border-slate-500 focus:outline-none"
+          class="mt-1 w-full rounded-lg border border-edge bg-surface px-3 py-2 text-body shadow-sm focus:border-brand focus:outline-none"
         />
       </div>
       <div>
-        <label for="password" class="block text-sm font-medium text-slate-700">Password</label>
+        <label for="password" class="block text-sm font-medium text-body">Password</label>
         <input
           id="password"
           name="password"
           type="password"
           autocomplete="current-password"
           required
-          class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm focus:border-slate-500 focus:outline-none"
+          class="mt-1 w-full rounded-lg border border-edge bg-surface px-3 py-2 text-body shadow-sm focus:border-brand focus:outline-none"
         />
       </div>
       <button
         type="submit"
-        class="w-full rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700"
+        class="w-full rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted"
       >
         Sign in
       </button>

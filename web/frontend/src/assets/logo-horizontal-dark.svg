@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 32" fill="none">
+  <path d="M7 25 V9 Q11.5 22 16 22 Q20.5 22 25 9 V25"
+        stroke="#8B7FFF" stroke-width="2.6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="25" cy="8" r="2.3" fill="#F2A6BE"/>
+  <text x="38" y="22.5"
+        font-family="Inter, Manrope, system-ui, sans-serif"
+        font-size="18" font-weight="600" letter-spacing="-0.2"
+        fill="#EFEDF2">Maryam</text>
+</svg>

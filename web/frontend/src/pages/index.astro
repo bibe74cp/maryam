@@ -20,11 +20,11 @@ const badge: Record<PartState, string> = {
 
 <AppLayout title="Maryam">
   <h1 class="text-4xl font-semibold tracking-tight">Maryam</h1>
-  <p class="mt-2 text-slate-600">Build, deploy and maintain data warehouse and data integration projects.</p>
+  <p class="mt-2 text-muted">Build, deploy and maintain data warehouse and data integration projects.</p>
 
-  <section class="mt-10 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+  <section class="mt-10 rounded-xl border border-edge bg-surface p-6 shadow-sm">
     <h2 class="text-lg font-medium">System status</h2>
-    <ul class="mt-4 divide-y divide-slate-100">
+    <ul class="mt-4 divide-y divide-edge">
       {
         rows.map(({ name, state }) => (
           <li class="flex items-center justify-between py-3" data-part={name.toLowerCase()} data-state={state}>

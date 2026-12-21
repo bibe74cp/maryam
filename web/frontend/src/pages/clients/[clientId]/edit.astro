@@ -49,7 +49,7 @@ if (notFound) Astro.response.status = 404;
     values && !notFound && clientId !== undefined && (
       <section>
         <h1 class="text-2xl font-semibold tracking-tight">Edit client</h1>
-        <p class="mt-2 text-sm text-slate-600">Change the client code or display name, then save.</p>
+        <p class="mt-2 text-sm text-muted">Change the client code or display name, then save.</p>
 
         <form method="post" action={clientPaths.edit(clientId)} class="mt-6 space-y-4">
           <TextField
@@ -62,12 +62,12 @@ if (notFound) Astro.response.status = 404;
           />
           <TextField name="displayName" label="Display name" value={values.displayName} required />
           <div class="flex flex-wrap items-center gap-3 pt-2">
-            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+            <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
               Save changes
             </button>
             <a
               href={clientPaths.detail(clientId)}
-              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+              class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
             >
               Cancel
             </a>

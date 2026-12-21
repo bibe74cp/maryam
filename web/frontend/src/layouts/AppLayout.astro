@@ -1,6 +1,8 @@
 ---
 import Layout from './Layout.astro';
 import type { SignedInUser } from '../lib/user.ts';
+import logoHorizontalLight from '../assets/logo-horizontal.svg';
+import logoHorizontalDark from '../assets/logo-horizontal-dark.svg';
 
 interface Props {
   title: string;
@@ -25,14 +27,29 @@ const isActive = (href: string) => (href === '/' ? current === '/' : current ===
 ---
 
 <Layout title={title} wide={wide}>
-  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-    <a href="/" class="text-lg font-semibold tracking-tight text-slate-900">Maryam</a>
+  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-edge pb-4">
+    <a href="/" class="inline-flex items-center" aria-label="Maryam home">
+      <img
+        src={logoHorizontalLight.src}
+        alt="Maryam"
+        width="148"
+        height="32"
+        class="theme-logo-light h-8 w-auto"
+      />
+      <img
+        src={logoHorizontalDark.src}
+        alt="Maryam"
+        width="148"
+        height="32"
+        class="theme-logo-dark h-8 w-auto"
+      />
+    </a>
     <div class="flex items-center gap-4 text-sm">
-      {user && <span class="text-slate-600" data-current-user>{user.username}</span>}
+      {user && <span class="text-muted" data-current-user>{user.username}</span>}
       <form method="post" action="/logout">
         <button
           type="submit"
-          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          class="rounded-lg border border-edge bg-surface px-3 py-1.5 font-medium text-body shadow-sm hover:bg-surface-2"
         >
           Sign out
         </button>
@@ -46,7 +63,7 @@ const isActive = (href: string) => (href === '/' ? current === '/' : current ===
           href={href}
           class:list={[
             'rounded-lg px-3 py-1.5 font-medium',
-            isActive(href) ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-200',
+            isActive(href) ? 'bg-body text-surface' : 'text-muted hover:bg-surface-2',
           ]}
           aria-current={isActive(href) ? 'page' : undefined}
         >

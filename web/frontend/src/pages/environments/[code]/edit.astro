@@ -51,14 +51,14 @@ if (notFound) Astro.response.status = 404;
     values && !notFound && code.length > 0 && (
       <section>
         <h1 class="text-2xl font-semibold tracking-tight">Edit environment</h1>
-        <p class="mt-2 text-sm text-slate-600">
+        <p class="mt-2 text-sm text-muted">
           Change the displayed name or sort order. The environment code cannot be changed.
         </p>
 
         <form method="post" action={environmentPaths.edit(code)} class="mt-6 space-y-4">
           <div>
-            <p class="text-sm font-medium text-slate-700">Code</p>
-            <p class="mt-1 text-slate-900" data-environment-code>{code}</p>
+            <p class="text-sm font-medium text-body">Code</p>
+            <p class="mt-1 text-body" data-environment-code>{code}</p>
           </div>
           <TextField name="environmentName" label="Name" value={values.environmentName} required autofocus />
           <TextField
@@ -69,12 +69,12 @@ if (notFound) Astro.response.status = 404;
             hint="A whole number from 0 to 255; each sort order can be used by one environment only."
           />
           <div class="flex flex-wrap items-center gap-3 pt-2">
-            <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+            <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
               Save changes
             </button>
             <a
               href={environmentPaths.detail(code)}
-              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+              class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
             >
               Cancel
             </a>

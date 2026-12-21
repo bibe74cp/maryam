@@ -25,7 +25,7 @@ if (Astro.request.method === 'POST') {
 
 <AppLayout title="New client · Maryam">
   <h1 class="text-2xl font-semibold tracking-tight">New client</h1>
-  <p class="mt-2 text-sm text-slate-600">A client is one customer whose servers, databases and connections are recorded.</p>
+  <p class="mt-2 text-sm text-muted">A client is one customer whose servers, databases and connections are recorded.</p>
 
   <FormError message={error} />
 
@@ -40,12 +40,12 @@ if (Astro.request.method === 'POST') {
     />
     <TextField name="displayName" label="Display name" value={values.displayName} required />
     <div class="flex flex-wrap items-center gap-3 pt-2">
-      <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white shadow-sm hover:bg-slate-700">
+      <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
         Create client
       </button>
       <a
         href={clientPaths.list}
-        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+        class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
       >
         Cancel
       </a>

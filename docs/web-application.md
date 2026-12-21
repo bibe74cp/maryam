@@ -113,9 +113,34 @@ The **login page** (`/login`) shows a username and password form and posts it to
 
 Access protection lives in `web/frontend/src/middleware.ts`. For every request except `/login`, `/logout`, Astro assets under `/_astro` and static files (any path whose last segment has a dot, such as `/favicon.ico`), it calls the backend `GET /api/auth/me` forwarding the incoming cookie and lets the page render only when the backend answers with a user. Only the `maryam_session` cookie is forwarded, never the other cookies of the browser, and the signed-in user is handed to the pages as `Astro.locals.user`. When the backend rejects the session, the visitor is sent to the login page. When the backend cannot be reached or answers with a server error, every page stays closed too — the visitor is sent to the login page — except the home page (`/`): a request that carries the `maryam_session` cookie is let through as an anonymous visitor so the home page can still show which part (backend or database) is down, and the other pages are still unreachable until the backend answers again.
 
-Once signed in, the shared protected layout (`web/frontend/src/layouts/AppLayout.astro`) wraps every page and shows the signed-in username, a **Sign out** button and a navigation bar with links to the home page (`/`) and to the five configuration lists: Clients (`/clients`), Client databases (`/client-databases`), Connections (`/connections`), Environments (`/environments`) and Servers (`/servers`). The current section is highlighted.
+Once signed in, the shared protected layout (`web/frontend/src/layouts/AppLayout.astro`) wraps every page and shows the Maryam logo, the signed-in username, a **Sign out** button and a navigation bar with links to the home page (`/`) and to the five configuration lists: Clients (`/clients`), Client databases (`/client-databases`), Connections (`/connections`), Environments (`/environments`) and Servers (`/servers`). The current section is highlighted.
 
 **Sign out** posts the layout's form to `/logout` on the frontend. The frontend calls the backend `POST /api/auth/logout`, relays the backend's cookie clearing (`Max-Age=0`) — or clears `maryam_session` itself when the backend cannot be reached — and answers `303` to `/login`. The session is invalidated on the backend too, so a later request with the old cookie is refused and pages redirect to the login page again. Opening `/logout` in the browser address bar (a `GET`) simply redirects to `/login`.
+
+## Branding and theming
+
+The application has one visual identity and two themes, both from the rose brand kit in `assets/maryam-deepseek/`.
+
+**Logo.** The mark is an "M" drawn as two curves with a rose dot at its top-right corner, shipped in a light and a dark variant:
+
+| File | Where it is used |
+| --- | --- |
+| `web/frontend/src/assets/logo-mark.svg`, `logo-mark-dark.svg` | The mark alone, above the heading of the login page |
+| `web/frontend/src/assets/logo-horizontal.svg`, `logo-horizontal-dark.svg` | The mark plus the "Maryam" wordmark in the header of the signed-in layout (`AppLayout.astro`) |
+| `web/frontend/public/favicon.svg` | The favicon, linked from `Layout.astro`; it adapts to the browser's light or dark preference on its own |
+| `web/frontend/public/site.webmanifest` | The web app manifest, listing the SVG icon only |
+
+Both variants are rendered and the one matching the current theme is shown by CSS (`theme-logo-light` / `theme-logo-dark` in `web/frontend/src/styles/global.css`), so the right logo appears before any script runs. The interface is a server-rendered Astro layout (`web/frontend/src/layouts/Layout.astro`), so nothing in the browser has to decide the theme.
+
+**Themes and tokens.** `web/frontend/src/styles/global.css` imports the kit's tokens: light values under `:root, [data-theme="light"]` and dark values under `[data-theme="dark"]`, with a `prefers-color-scheme: dark` block covering the case where no `data-theme` attribute is present. The tokens are background (`--bg`), surfaces (`--surface`, `--surface-2`), border (`--border`), text (`--text`), muted text (`--text-muted`) and the rose accent (`--accent`), and `@theme inline` exposes them to Tailwind as `canvas`, `surface`, `surface-2`, `body`, `muted`, `edge`, `brand` and `danger`, so pages use `bg-surface`, `text-muted`, `border-edge` and the like instead of hard-coded colours. The status badges of the home page keep their own green and rose colours.
+
+**Choosing a theme.** `Layout.astro` reads the request's `cookie` header through `themePreference()` in `web/frontend/src/lib/theme.ts` and sets `data-theme` on `<html>` only when the `theme` cookie holds `light` or `dark`; with no cookie (or any other value) the attribute is omitted and the system preference applies. The **theme toggle** button in the top-right corner of every page — signed-in or not — has an accessible label naming the theme it switches to. Its inline script flips `document.documentElement.dataset.theme` and writes the cookie:
+
+```text
+theme=<light|dark>; Path=/; Max-Age=31536000; SameSite=Lax
+```
+
+The theme cookie is read by the frontend only: the middleware still forwards just `maryam_session` to the backend. Because the choice is a cookie, the next server-rendered page arrives already in the chosen theme, with no flash of the wrong one; deleting the cookie returns the application to the system preference.
 
 ## The configuration pages
 

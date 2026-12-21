@@ -40,7 +40,7 @@ const suggestionsId = suggestions && suggestions.length > 0 ? `${name}-suggestio
 ---
 
 <div>
-  <label for={name} class="block text-sm font-medium text-slate-700">{label}</label>
+  <label for={name} class="block text-sm font-medium text-body">{label}</label>
   <input
     id={name}
     name={name}
@@ -54,7 +54,7 @@ const suggestionsId = suggestions && suggestions.length > 0 ? `${name}-suggestio
     max={max}
     step={step}
     list={suggestionsId}
-    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm focus:border-slate-500 focus:outline-none"
+    class="mt-1 w-full rounded-lg border border-edge bg-surface px-3 py-2 shadow-sm focus:border-brand focus:outline-none"
   />
   {
     suggestionsId && suggestions && (
@@ -65,5 +65,5 @@ const suggestionsId = suggestions && suggestions.length > 0 ? `${name}-suggestio
       </datalist>
     )
   }
-  {hint && <p class="mt-1 text-xs text-slate-500">{hint}</p>}
+  {hint && <p class="mt-1 text-xs text-muted">{hint}</p>}
 </div>

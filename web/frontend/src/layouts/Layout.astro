@@ -1,5 +1,6 @@
 ---
 import '../styles/global.css';
+import { themePreference } from '../lib/theme.ts';
 
 interface Props {
   title: string;
@@ -7,18 +8,88 @@ interface Props {
 }
 
 const { title, wide = false } = Astro.props;
+const theme = themePreference(Astro.request.headers.get('cookie'));
+const darkChosen = theme === 'dark';
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme={theme}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
   </head>
-  <body class="min-h-screen bg-slate-50 text-slate-900">
-    <main class:list={['mx-auto px-6 py-16', wide ? 'max-w-5xl' : 'max-w-2xl']}>
+  <body class="min-h-screen bg-canvas text-body">
+    <div class:list={['mx-auto flex justify-end px-6 pt-6', wide ? 'max-w-5xl' : 'max-w-2xl']}>
+      <button
+        type="button"
+        data-theme-toggle
+        aria-label={darkChosen ? 'Switch to light theme' : 'Switch to dark theme'}
+        class="inline-flex items-center gap-2 rounded-lg border border-edge bg-surface px-3 py-1.5 text-sm font-medium text-muted shadow-sm hover:bg-surface-2 hover:text-body"
+      >
+        <svg
+          data-theme-icon="moon"
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          class={darkChosen ? 'hidden h-4 w-4' : 'h-4 w-4'}
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          ><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"></path
+        ></svg>
+        <svg
+          data-theme-icon="sun"
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          class={darkChosen ? 'h-4 w-4' : 'hidden h-4 w-4'}
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          ><circle cx="12" cy="12" r="4"></circle><path
+            d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"
+          ></path
+        ></svg>
+        <span data-theme-label>{darkChosen ? 'Light' : 'Dark'}</span>
+      </button>
+    </div>
+    <main class:list={['mx-auto px-6 pb-16 pt-2', wide ? 'max-w-5xl' : 'max-w-2xl']}>
       <slot />
     </main>
+    <script is:inline>
+      (() => {
+        const root = document.documentElement;
+        const button = document.querySelector('[data-theme-toggle]');
+        if (!button) return;
+        const moon = button.querySelector('[data-theme-icon="moon"]');
+        const sun = button.querySelector('[data-theme-icon="sun"]');
+        const label = button.querySelector('[data-theme-label]');
+        const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+        const current = () => {
+          if (root.dataset.theme === 'light' || root.dataset.theme === 'dark') return root.dataset.theme;
+          return media && media.matches ? 'dark' : 'light';
+        };
+        const render = () => {
+          const dark = current() === 'dark';
+          if (moon) moon.classList.toggle('hidden', dark);
+          if (sun) sun.classList.toggle('hidden', !dark);
+          if (label) label.textContent = dark ? 'Light' : 'Dark';
+          button.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+        };
+        button.addEventListener('click', () => {
+          const next = current() === 'dark' ? 'light' : 'dark';
+          root.dataset.theme = next;
+          document.cookie = 'theme=' + next + '; Path=/; Max-Age=31536000; SameSite=Lax';
+          render();
+        });
+        if (media && media.addEventListener) media.addEventListener('change', render);
+        render();
+      })();
+    </script>
   </body>
 </html>

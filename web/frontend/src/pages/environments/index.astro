@@ -18,7 +18,7 @@ const error = result.ok ? undefined : result.error.message;
 
 <AppLayout title="Environments · Maryam" wide>
   <h1 class="text-2xl font-semibold tracking-tight">Environments</h1>
-  <p class="mt-2 text-sm text-slate-600">
+  <p class="mt-2 text-sm text-muted">
     Environments are recorded with the database. They can be renamed or reordered here, but not created or deleted.
   </p>
 
@@ -27,13 +27,13 @@ const error = result.ok ? undefined : result.error.message;
   {
     environments &&
       (environments.length === 0 ? (
-        <p class="mt-6 text-slate-600" data-empty>
+        <p class="mt-6 text-muted" data-empty>
           No environments recorded yet.
         </p>
       ) : (
-        <div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table class="min-w-full divide-y divide-slate-200 text-sm">
-            <thead class="bg-slate-50 text-left text-slate-600">
+        <div class="mt-6 overflow-x-auto rounded-xl border border-edge bg-surface shadow-sm">
+          <table class="min-w-full divide-y divide-edge text-sm">
+            <thead class="bg-surface-2 text-left text-muted">
               <tr>
                 <th scope="col" class="px-4 py-3 font-medium">Code</th>
                 <th scope="col" class="px-4 py-3 font-medium">Name</th>
@@ -41,16 +41,16 @@ const error = result.ok ? undefined : result.error.message;
                 <th scope="col" class="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-100">
+            <tbody class="divide-y divide-edge">
               {environments.map((record) => (
                 <tr data-environment-code={record.environmentCode}>
-                  <td class="px-4 py-3 font-medium text-slate-900">{record.environmentCode}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.environmentName}</td>
-                  <td class="px-4 py-3 text-slate-700">{record.sortOrder}</td>
+                  <td class="px-4 py-3 font-medium text-body">{record.environmentCode}</td>
+                  <td class="px-4 py-3 text-body">{record.environmentName}</td>
+                  <td class="px-4 py-3 text-body">{record.sortOrder}</td>
                   <td class="px-4 py-3 text-right">
                     <a
                       href={environmentPaths.edit(record.environmentCode)}
-                      class="font-medium text-slate-900 underline underline-offset-2"
+                      class="font-medium text-body underline underline-offset-2"
                     >
                       Edit
                     </a>
