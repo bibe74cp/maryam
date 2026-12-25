@@ -1,8 +1,6 @@
 ---
 import Layout from './Layout.astro';
 import type { SignedInUser } from '../lib/user.ts';
-import logoHorizontalLight from '../assets/logo-horizontal.svg';
-import logoHorizontalDark from '../assets/logo-horizontal-dark.svg';
 
 interface Props {
   title: string;
@@ -30,18 +28,11 @@ const isActive = (href: string) => (href === '/' ? current === '/' : current ===
   <header class="flex flex-wrap items-center justify-between gap-4 border-b border-edge pb-4">
     <a href="/" class="inline-flex items-center" aria-label="Maryam home">
       <img
-        src={logoHorizontalLight.src}
+        src="/branding/logo-lockup.svg"
         alt="Maryam"
-        width="148"
-        height="32"
-        class="theme-logo-light h-8 w-auto"
-      />
-      <img
-        src={logoHorizontalDark.src}
-        alt="Maryam"
-        width="148"
-        height="32"
-        class="theme-logo-dark h-8 w-auto"
+        width="540"
+        height="140"
+        class="h-10 w-auto"
       />
     </a>
     <div class="flex items-center gap-4 text-sm">
@@ -63,7 +54,7 @@ const isActive = (href: string) => (href === '/' ? current === '/' : current ===
           href={href}
           class:list={[
             'rounded-lg px-3 py-1.5 font-medium',
-            isActive(href) ? 'bg-body text-surface' : 'text-muted hover:bg-surface-2',
+            isActive(href) ? 'bg-brand text-brand-contrast' : 'text-muted hover:bg-surface-2',
           ]}
           aria-current={isActive(href) ? 'page' : undefined}
         >

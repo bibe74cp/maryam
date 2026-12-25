@@ -7,30 +7,30 @@ Defines the Maryam web application's visual identity: the "M" mark and wordmark 
 ## Requirements
 
 ### Requirement: The application has a consistent logo mark
-The system SHALL present a single Maryam logo — an "M" drawn as two curves with a pink accent at its top-right corner — in a light and a dark variant, and SHALL use that logo as the application's favicon.
+The system SHALL present the supplied geometric Maryam mark with its blue-to-purple-to-pink gradient, use the supplied wordmark lockup on signed-in pages, and use the supplied mark for sign-in and browser branding.
 
 #### Scenario: Logo on signed-in pages
 - **WHEN** a signed-in user views a page of the application
-- **THEN** the page header shows the Maryam mark, with the wordmark where it fits, in the variant matching the current theme
+- **THEN** the page header shows the supplied Maryam wordmark lockup
 
 #### Scenario: Logo on the login page
 - **WHEN** a visitor opens the login page
-- **THEN** the page shows the Maryam mark in the variant matching the current theme
+- **THEN** the page shows the supplied geometric Maryam mark
 
 #### Scenario: Favicon
 - **WHEN** a browser opens any page of the application
-- **THEN** the tab and shortcuts show the Maryam mark as the favicon, matching the browser's light or dark preference
+- **THEN** the tab and browser shortcuts show the supplied Maryam favicon
 
 ### Requirement: The application has light and dark themes
-The system SHALL provide a light and a dark theme defined by shared tokens for background, surface, border, text, muted text and accent colours, and SHALL render every page with the tokens of the active theme.
+The system SHALL provide light and dark themes using shared tokens for background, surface, border, text, muted text, and brand colors, and SHALL render every page with the active theme's tokens. Brand colors SHALL reflect the supplied navy and blue-to-purple-to-pink artwork while preserving readable text and controls in both themes.
 
 #### Scenario: Light theme
 - **WHEN** a page is shown in the light theme
-- **THEN** the page uses the light background, surface, border and text colours
+- **THEN** the page uses light background, surface, border, and text colors with the supplied brand colors for accents
 
 #### Scenario: Dark theme
 - **WHEN** a page is shown in the dark theme
-- **THEN** the page uses the dark background, surface, border and text colours
+- **THEN** the page uses dark background, surface, border, and text colors with the supplied brand colors for accents
 
 ### Requirement: The theme follows the system until the user chooses
 The system SHALL use the visitor's system colour preference as the theme when no explicit choice has been made.
@@ -49,3 +49,10 @@ The system SHALL provide a visible toggle on every page, signed-in or not, that 
 #### Scenario: Choice is remembered
 - **WHEN** a visitor has chosen a theme and later returns to the application
 - **THEN** the application is shown in the chosen theme, even when it differs from the system preference
+
+### Requirement: Installed-app metadata uses supplied brand icons
+The system SHALL expose the supplied Maryam app icons through its web manifest for installation and shortcuts.
+
+#### Scenario: App installation metadata
+- **WHEN** a browser reads the application's web manifest
+- **THEN** it receives the supplied Maryam app icons and brand theme colors
