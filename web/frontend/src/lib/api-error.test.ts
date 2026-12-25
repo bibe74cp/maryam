@@ -22,6 +22,23 @@ test('an error body without a code still carries the message', () => {
   });
 });
 
+test('referenced connections from a refused vault delete remain available to the page', () => {
+  assert.deepEqual(
+    extractApiError(409, {
+      error: 'The secret is referenced by saved connections.',
+      connections: [
+        { connectionId: 7, connectionName: 'crm-reader' },
+        { connectionId: 'invalid', connectionName: 'ignored' },
+      ],
+    }),
+    {
+      status: 409,
+      message: 'The secret is referenced by saved connections.',
+      connections: [{ connectionId: 7, connectionName: 'crm-reader' }],
+    },
+  );
+});
+
 test('an unexpected body falls back to a generic message for the status', () => {
   assert.deepEqual(extractApiError(401, undefined), { status: 401, message: 'Authentication required.' });
   assert.deepEqual(extractApiError(404, '<html>not found</html>'), { status: 404, message: 'The record was not found.' });

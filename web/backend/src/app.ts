@@ -11,6 +11,8 @@ import { registerSchemaDiscoveryRoutes } from './schema-discovery-routes.js';
 import { createSchemaDiscoverer } from './schema-discovery/discoverer.js';
 import type { SchemaDiscoverer } from './schema-discovery/types.js';
 import type { SchemaMetadataStore } from './schema-metadata.js';
+import { registerLocalSecretVaultRoutes } from './local-secret-vault-routes.js';
+import type { LocalSecretVault } from './local-secret-vault.js';
 
 export interface AppOptions {
   checkDatabase: DatabaseCheck;
@@ -21,6 +23,7 @@ export interface AppOptions {
   pendingTestResults?: PendingTestResults;
   schemaMetadataStore?: SchemaMetadataStore;
   schemaDiscoverer?: SchemaDiscoverer;
+  localSecretVault?: LocalSecretVault;
   // How long the database may take to answer before it counts as down.
   databaseTimeoutMs?: number;
   // Lifetime of a session in hours; see config.ts. Defaults to 8.
@@ -51,6 +54,7 @@ export function buildApp({
   pendingTestResults = new PendingTestResults(),
   schemaMetadataStore,
   schemaDiscoverer = createSchemaDiscoverer(),
+  localSecretVault,
 }: AppOptions) {
   const app = Fastify({ logger });
 
@@ -80,12 +84,19 @@ export function buildApp({
 
   registerAuth(app, { store: authStore, sessionTtlHours });
   registerConfigurationRoutes(app, configurationStore, { pendingTestResults });
-  registerConnectionTestRoutes(app, { store: configurationStore, tester: connectionTester, pendingTestResults });
+  registerConnectionTestRoutes(app, {
+    store: configurationStore,
+    tester: connectionTester,
+    pendingTestResults,
+    vault: localSecretVault,
+  });
+  if (localSecretVault) registerLocalSecretVaultRoutes(app, localSecretVault, configurationStore);
   if (schemaMetadataStore) {
     registerSchemaDiscoveryRoutes(app, {
       store: configurationStore,
       metadataStore: schemaMetadataStore,
       discoverer: schemaDiscoverer,
+      vault: localSecretVault,
     });
   }
 

@@ -18,6 +18,7 @@ import type {
 import { credentialFieldsFor, testCredentialFromRequest } from '../../../lib/connection-wizard.ts';
 import { fieldText } from '../../../lib/forms.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
+import { isLocalVaultReference } from '../../../lib/vault.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 import {
   landingScopeForSelection,
@@ -148,6 +149,7 @@ if (record && discovery && !missing) {
 
 if (missing) Astro.response.status = 404;
 const credentialFields = record ? credentialFieldsFor(record.authenticationMethod) : [];
+const usesLocalVaultSecret = record?.authenticationMethod === 'Secret' && isLocalVaultReference(record.credentialRef);
 const canBrowse = Boolean(record && ['SQL Server', 'PostgreSQL'].includes(record.databaseEngine));
 const canAuthenticate = Boolean(record && supportsSchemaDiscoveryAuthentication(record.authenticationMethod));
 const notFound = missing || (record === undefined && error === undefined);
@@ -202,8 +204,8 @@ if (discovery && selectedSourceId !== '') {
             <>
               <p class="mt-4 text-sm text-muted">
                 Browse reads only tables and columns visible to the supplied account in the connection&apos;s effective
-                database. Discovery and Save / Sync are separate operations; credentials are requested afresh and are
-                never saved.
+                database. Discovery and Save / Sync are separate operations. A configured local secret is resolved
+                separately for each operation; any transient credentials are never saved.
               </p>
               <form method="post" action={connectionPaths.tables(record.connectionId)} class="mt-5 space-y-4" data-discovery-form>
                 <input type="hidden" name="intent" value="browse" />
@@ -211,7 +213,14 @@ if (discovery && selectedSourceId !== '') {
                 {credentialFields.includes('windowsUserName') && (
                   <TextField name="windowsUserName" label="Windows user name" autocomplete="off" required />
                 )}
-                {credentialFields.includes('password') && <PasswordField name="password" label="Password" required />}
+                {credentialFields.includes('password') && (
+                  <PasswordField
+                    name="password"
+                    label={usesLocalVaultSecret ? 'Password fallback (optional)' : 'Password'}
+                    required={!usesLocalVaultSecret}
+                    hint={usesLocalVaultSecret ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                  />
+                )}
                 <button
                   type="submit"
                   class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
@@ -394,14 +403,21 @@ if (discovery && selectedSourceId !== '') {
                     </div>
                     <div class="space-y-4 border-t border-edge pt-5">
                       <p class="text-sm text-muted">
-                        Save / Sync re-reads checked tables using the credentials below. Unchecked or absent metadata is
-                        retained; nothing is deleted.
+                        Save / Sync re-reads checked tables using the configured local secret or credentials below.
+                        Unchecked or absent metadata is retained; nothing is deleted.
                       </p>
                       {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
                       {credentialFields.includes('windowsUserName') && (
                         <TextField name="windowsUserName" label="Windows user name" autocomplete="off" required />
                       )}
-                      {credentialFields.includes('password') && <PasswordField name="password" label="Password" required />}
+                      {credentialFields.includes('password') && (
+                        <PasswordField
+                          name="password"
+                          label={usesLocalVaultSecret ? 'Password fallback (optional)' : 'Password'}
+                          required={!usesLocalVaultSecret}
+                          hint={usesLocalVaultSecret ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                        />
+                      )}
                       <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
                         Save / Sync
                       </button>

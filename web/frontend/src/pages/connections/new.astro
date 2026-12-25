@@ -11,7 +11,7 @@ import TestOutcomePanel from '../../components/TestOutcomePanel.astro';
 import TextField from '../../components/TextField.astro';
 import { isUnauthorized } from '../../lib/api-error.ts';
 import { backendBaseUrl, createBackendClient } from '../../lib/backend-client.ts';
-import type { Client, ServerRecord, TestOutcome } from '../../lib/configuration.ts';
+import type { Client, LocalSecretMetadata, ServerRecord, TestOutcome } from '../../lib/configuration.ts';
 import { isTestable } from '../../lib/connection-display.ts';
 import {
   checkStep,
@@ -31,6 +31,7 @@ import {
 import { connectionInput, withoutCredentialRef } from '../../lib/crud-forms.ts';
 import { fieldText } from '../../lib/forms.ts';
 import { loginLocation } from '../../lib/next-path.ts';
+import { isLocalVaultReference } from '../../lib/vault.ts';
 import {
   authenticationMethodLabel,
   authenticationMethodOptions,
@@ -117,8 +118,18 @@ if (step === 2) {
   else error ??= serverList.error.message;
 }
 
+let vaultSecrets: LocalSecretMetadata[] = [];
+let vaultLoadError: string | undefined;
+if (step === 3) {
+  const vaultList = await client.listVaultSecrets();
+  if (vaultList.ok) vaultSecrets = vaultList.value;
+  else if (isUnauthorized(vaultList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else vaultLoadError = vaultList.error.message;
+}
+
 const port = defaultPort(values.databaseEngine);
 const credentialFields = credentialFieldsFor(values.authenticationMethod);
+const selectedLocalSecret = vaultSecrets.find((secret) => secret.reference === values.credentialRef);
 const clientLabel = clients.find((candidate) => candidate.clientCode === values.clientCode)?.displayName;
 
 const defaultAction = step < 4 ? 'next' : isTestable(values.authenticationMethod) ? 'test' : 'save';
@@ -258,12 +269,25 @@ const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
               value={values.loginName}
               hint="Only for user and password (Secret): the user name the connection signs in with. It is not a secret."
             />
+            <SelectField
+              name="vaultSecretReference"
+              label="Saved local secret"
+              value={selectedLocalSecret?.reference ?? ''}
+              options={vaultSecrets.map((secret) => ({ value: secret.reference, label: secret.name }))}
+              blankLabel="No local secret selected"
+              hint="Select a saved secret to use it automatically for tests and schema operations."
+            />
             <TextField
               name="credentialRef"
-              label="Credential reference"
-              value={values.credentialRef}
-              hint="Only for user and password (Secret): where the password is kept, such as keyvault://vault-name/secret-name. Never enter the password itself."
+              label="Other credential reference"
+              value={selectedLocalSecret ? '' : values.credentialRef}
+              hint="When no local secret is selected, enter another non-secret reference. Never enter the password itself."
             />
+            {vaultLoadError && (
+              <p class="text-sm text-muted" role="status" data-vault-unavailable>
+                The local vault could not be loaded: {vaultLoadError} You can still enter another credential reference.
+              </p>
+            )}
           </>
         )}
 
@@ -315,7 +339,14 @@ const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
                   {credentialFields.includes('windowsUserName') && (
                     <TextField name="windowsUserName" label="Windows user name" autocomplete="off" />
                   )}
-                  {credentialFields.includes('password') && <PasswordField name="password" label="Password" />}
+                  {credentialFields.includes('password') && (
+                    <PasswordField
+                      name="password"
+                      label={isLocalVaultReference(values.credentialRef) ? 'Password fallback (optional)' : 'Password'}
+                      required={!isLocalVaultReference(values.credentialRef)}
+                      hint={isLocalVaultReference(values.credentialRef) ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                    />
+                  )}
                 </div>
               ) : (
                 <p class="mt-2 text-sm text-muted" data-not-testable>

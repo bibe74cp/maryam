@@ -80,6 +80,19 @@ test('values carried through hidden fields come back unchanged, booleans include
   }
 });
 
+test('a selected local vault secret becomes the carried credential reference', () => {
+  const selected = wizardValuesFromRequest(form({
+    ...Object.fromEntries(hiddenFields(filled, 3).map((field) => [field.name, field.value])),
+    authenticationMethod: 'Secret',
+    loginName: 'crm_reader',
+    credentialRef: '',
+    vaultSecretReference: 'keyvault://maryam-local/crm-reader',
+  }));
+  assert.equal(selected.credentialRef, 'keyvault://maryam-local/crm-reader');
+  assert.equal(hiddenFields(selected, 4).find((field) => field.name === 'credentialRef')?.value, selected.credentialRef);
+  assert.equal(checkStep(3, { ...selected, credentialRef: '' })?.message, 'Select a saved local secret or enter a credential reference.');
+});
+
 test('no password or Windows account ever appears in a carried or re-rendered value set', () => {
   const posted = form({
     ...Object.fromEntries(hiddenFields(filled, 4).map((field) => [field.name, field.value])),

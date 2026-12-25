@@ -239,3 +239,29 @@ test('schema discovery and synchronization requests use bounded extended timeout
   assert.deepEqual(timeoutValues, [35_000, 45_000]);
   assert.ok(fake.calls.every((call) => call.signal instanceof AbortSignal));
 });
+
+test('vault methods list metadata, save values once and delete an encoded name', async () => {
+  const metadata = { name: 'crm-reader', reference: 'keyvault://maryam-local/crm-reader' };
+  const list = fakeFetch(200, [metadata]);
+  const save = fakeFetch(200, metadata);
+  const remove = fakeFetch(200, { ok: true });
+  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', list.fetchImpl);
+  assert.deepEqual(await client.listVaultSecrets(), { ok: true, value: [metadata] });
+
+  const saveClient = createBackendClient('http://backend:3000', 'maryam_session=abc', save.fetchImpl);
+  assert.deepEqual(await saveClient.saveVaultSecret('crm-reader', 'vault-only-value'), { ok: true, value: metadata });
+
+  const deleteClient = createBackendClient('http://backend:3000', 'maryam_session=abc', remove.fetchImpl);
+  assert.deepEqual(await deleteClient.deleteVaultSecret('crm reader'), { ok: true, value: { ok: true } });
+  assert.deepEqual(
+    [list, save, remove].map(({ calls }) => calls[0]).map(({ url, method, headers }) => ({ url, method, cookie: headers.cookie })),
+    [
+      { url: 'http://backend:3000/api/vault/secrets', method: 'GET', cookie: 'maryam_session=abc' },
+      { url: 'http://backend:3000/api/vault/secrets/crm-reader', method: 'PUT', cookie: 'maryam_session=abc' },
+      { url: 'http://backend:3000/api/vault/secrets/crm%20reader', method: 'DELETE', cookie: 'maryam_session=abc' },
+    ],
+  );
+  assert.deepEqual(JSON.parse(save.calls[0]?.body ?? 'null'), { value: 'vault-only-value' });
+  assert.equal(list.calls[0]?.body, undefined);
+  assert.equal(remove.calls[0]?.body, undefined);
+});

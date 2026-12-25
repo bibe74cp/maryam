@@ -6,10 +6,11 @@ import { mapSqlError } from './api-errors.js';
 import type { ConfigurationStore, ConnectionRecord } from './configuration.js';
 import {
   connectionTarget,
-  discoveryCredentialFromBody,
   type FieldError,
   type JsonObject,
 } from './connection-fields.js';
+import { connectionOperationCredential } from './connection-operation-credential.js';
+import type { LocalSecretVault } from './local-secret-vault.js';
 import type { TestCredential } from './connection-test/types.js';
 import { connectionFingerprint } from './pending-test-results.js';
 import type { SchemaMetadataStore, SyncSelectedTable } from './schema-metadata.js';
@@ -147,11 +148,12 @@ export interface SchemaDiscoveryRouteOptions {
   store: ConfigurationStore;
   metadataStore: SchemaMetadataStore;
   discoverer: SchemaDiscoverer;
+  vault?: LocalSecretVault;
 }
 
 export function registerSchemaDiscoveryRoutes(
   app: FastifyInstance,
-  { store, metadataStore, discoverer }: SchemaDiscoveryRouteOptions,
+  { store, metadataStore, discoverer, vault }: SchemaDiscoveryRouteOptions,
 ): void {
   app.get('/api/connections/:connectionId/sources', async (request, reply) => {
     const { connectionId } = request.params as { connectionId: string };
@@ -169,7 +171,14 @@ export function registerSchemaDiscoveryRoutes(
     if (isManagedIdentity(record)) return replyWithFieldError(reply, unsupportedDiscovery(record));
 
     const body = jsonBody(request);
-    const parsedCredential = discoveryCredentialFromBody(record.connectionName, record.authenticationMethod, body);
+    const parsedCredential = await connectionOperationCredential(
+      vault,
+      record.connectionName,
+      record.authenticationMethod,
+      record.credentialRef,
+      body,
+      'schema discovery',
+    );
     if ('error' in parsedCredential) return replyWithFieldError(reply, parsedCredential.error);
 
     const outcome = await discoverer(connectionTarget(record), parsedCredential.credential);
@@ -186,7 +195,14 @@ export function registerSchemaDiscoveryRoutes(
     if (isManagedIdentity(record)) return replyWithFieldError(reply, unsupportedDiscovery(record));
 
     const body = jsonBody(request);
-    const parsedCredential = discoveryCredentialFromBody(record.connectionName, record.authenticationMethod, body);
+    const parsedCredential = await connectionOperationCredential(
+      vault,
+      record.connectionName,
+      record.authenticationMethod,
+      record.credentialRef,
+      body,
+      'schema discovery',
+    );
     if ('error' in parsedCredential) return replyWithFieldError(reply, parsedCredential.error);
 
     const expectedFingerprint = body.connectionFingerprint;

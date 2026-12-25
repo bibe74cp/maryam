@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { AUTHENTICATION_REQUIRED_MESSAGE } from './auth.js';
 import { createConnectionTester, type ConnectionTester } from './connection-test/tester.js';
 import type { ConnectionTarget, EngineAdapter, TestCredential, TestOutcome } from './connection-test/types.js';
+import { localSecretReference, VaultSecretNotFoundError, type LocalSecretVault } from './local-secret-vault.js';
 import { PENDING_RESULT_TTL_MS, PendingTestResults } from './pending-test-results.js';
 import { SESSION_COOKIE_NAME } from './session.js';
 import { appWith, bodyOf, get, seededStore, send, sessionCookie, type Payload } from './testing/fake-configuration-store.js';
@@ -171,6 +172,95 @@ test('a saved connection is tested with its stored values, and the outcome is re
 
   const viewed = await get(app, '/api/connections/3');
   assert.deepEqual(bodyOf(viewed).lastTest, connection.lastTest);
+});
+
+test('unsaved and saved tests resolve a local secret afresh and redact its value', async () => {
+  const store = seededStore();
+  const reference = localSecretReference('crm-reader');
+  const saved = store.connections.get(3);
+  assert.ok(saved);
+  store.connections.set(3, { ...saved, credentialRef: reference });
+
+  const passwords = ['local-secret-first', 'local-secret-second'];
+  const resolvedNames: string[] = [];
+  const vault: LocalSecretVault = {
+    async list() {
+      return [];
+    },
+    async save(name) {
+      return { name, reference: localSecretReference(name) };
+    },
+    async resolve(name) {
+      resolvedNames.push(name);
+      return passwords[resolvedNames.length - 1];
+    },
+    async delete() {
+      return true;
+    },
+  };
+  const seen: Array<TestCredential | undefined> = [];
+  const logLines: string[] = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      logLines.push(String(chunk));
+      callback();
+    },
+  });
+  const tester: ConnectionTester = async (_target, credential) => {
+    seen.push(credential);
+    return { succeeded: false, category: 'Other', message: `driver echoed ${credential?.kind === 'password' ? credential.password : ''}` };
+  };
+  const app = appWith(store, { connectionTester: tester, localSecretVault: vault, logger: { level: 'info', stream } });
+
+  const unsaved = await send(app, 'POST', '/api/connections/test', {
+    ...unsavedSqlServer,
+    credentialRef: reference,
+  });
+  const savedTest = await send(app, 'POST', '/api/connections/3/test', {});
+
+  assert.equal(unsaved.statusCode, 200);
+  assert.equal(savedTest.statusCode, 200);
+  assert.deepEqual(resolvedNames, ['crm-reader', 'crm-reader']);
+  assert.deepEqual(seen, passwords.map((password) => ({ kind: 'password', password })));
+  for (const response of [unsaved, savedTest]) {
+    for (const password of passwords) assert.equal(response.body.includes(password), false);
+  }
+  assert.equal(logLines.join('\n').includes('local-secret-'), false);
+  await app.close();
+});
+
+test('an unresolved local secret falls back to a transient password or fails before testing', async () => {
+  const store = seededStore();
+  const reference = localSecretReference('missing-secret');
+  const saved = store.connections.get(3);
+  assert.ok(saved);
+  store.connections.set(3, { ...saved, credentialRef: reference });
+  const vault: LocalSecretVault = {
+    async list() {
+      return [];
+    },
+    async save(name) {
+      return { name, reference: localSecretReference(name) };
+    },
+    async resolve() {
+      throw new VaultSecretNotFoundError('The local secret was not found.');
+    },
+    async delete() {
+      return true;
+    },
+  };
+  const { tester, calls } = fakeTester();
+  const app = appWith(store, { connectionTester: tester, localSecretVault: vault });
+
+  const missing = await send(app, 'POST', '/api/connections/3/test', {});
+  assert.equal(missing.statusCode, 400);
+  assert.equal(bodyOf(missing).code, '51081');
+  assert.match(String(bodyOf(missing).error), /transient password is required/i);
+  assert.equal(calls.length, 0);
+
+  const fallback = await send(app, 'POST', '/api/connections/3/test', { password: 'transient-fallback' });
+  assert.equal(fallback.statusCode, 200);
+  assert.deepEqual(calls[0]?.credential, { kind: 'password', password: 'transient-fallback' });
 });
 
 test('testing a missing connection answers 404 and attempts nothing', async () => {

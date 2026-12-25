@@ -26,6 +26,7 @@ import type { TestOutcome } from '../connection-test/types.js';
 import type { PendingTestResults } from '../pending-test-results.js';
 import type { SchemaDiscoverer } from '../schema-discovery/types.js';
 import type { SchemaMetadataStore } from '../schema-metadata.js';
+import type { LocalSecretVault } from '../local-secret-vault.js';
 import { SESSION_COOKIE_NAME } from '../session.js';
 
 // A procedure error as mssql presents it: the THROW number and the THROW message.
@@ -489,11 +490,19 @@ export interface TestAppOptions {
   pendingTestResults?: PendingTestResults;
   schemaMetadataStore?: SchemaMetadataStore;
   schemaDiscoverer?: SchemaDiscoverer;
+  localSecretVault?: LocalSecretVault;
 }
 
 export function appWith(
   store: ConfigurationStore,
-  { logger = false, connectionTester = unreachableTester, pendingTestResults, schemaMetadataStore, schemaDiscoverer }: TestAppOptions = {},
+  {
+    logger = false,
+    connectionTester = unreachableTester,
+    pendingTestResults,
+    schemaMetadataStore,
+    schemaDiscoverer,
+    localSecretVault,
+  }: TestAppOptions = {},
 ) {
   return buildApp({
     checkDatabase: async () => {},
@@ -504,6 +513,7 @@ export function appWith(
     ...(pendingTestResults ? { pendingTestResults } : {}),
     ...(schemaMetadataStore ? { schemaMetadataStore } : {}),
     ...(schemaDiscoverer ? { schemaDiscoverer } : {}),
+    ...(localSecretVault ? { localSecretVault } : {}),
   });
 }
 

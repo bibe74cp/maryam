@@ -7,7 +7,7 @@ import SelectField from '../../../components/SelectField.astro';
 import TextField from '../../../components/TextField.astro';
 import { isUnauthorized } from '../../../lib/api-error.ts';
 import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
-import type { ServerRecord } from '../../../lib/configuration.ts';
+import type { LocalSecretMetadata, ServerRecord } from '../../../lib/configuration.ts';
 import {
   connectionChange,
   connectionFormFromRecord,
@@ -16,6 +16,7 @@ import {
   withoutCredentialRef,
 } from '../../../lib/crud-forms.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
+import { credentialReferenceFromForm } from '../../../lib/vault.ts';
 import { authenticationMethodOptions, databaseEngineOptions, defaultPort, serverSuggestions } from '../../../lib/options.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 
@@ -30,6 +31,7 @@ if (connectionId !== undefined) {
   if (Astro.request.method === 'POST') {
     const form = await Astro.request.formData();
     values = connectionFormFromRequest(form);
+    values.credentialRef = credentialReferenceFromForm(form, values.credentialRef);
     const result = await client.updateConnection(connectionId, connectionChange(values));
     if (result.ok) return Astro.redirect(connectionPaths.detail(connectionId), 303);
     if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
@@ -52,6 +54,16 @@ const serverList = await client.listServers();
 if (serverList.ok) servers = serverList.value;
 else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
 else error ??= serverList.error.message;
+
+let vaultSecrets: LocalSecretMetadata[] = [];
+let vaultLoadError: string | undefined;
+if (values?.authenticationMethod === 'Secret') {
+  const vaultList = await client.listVaultSecrets();
+  if (vaultList.ok) vaultSecrets = vaultList.value;
+  else if (isUnauthorized(vaultList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else vaultLoadError = vaultList.error.message;
+}
+const selectedLocalSecret = vaultSecrets.find((secret) => secret.reference === values?.credentialRef);
 
 if (notFound) Astro.response.status = 404;
 ---
@@ -130,12 +142,33 @@ if (notFound) Astro.response.status = 404;
             value={values.loginName}
             hint="Only for user and password (Secret) authentication: the user name. Leave empty for the other methods."
           />
-          <TextField
-            name="credentialRef"
-            label="Credential reference"
-            value={values.credentialRef}
-            hint="Only for Secret authentication: a reference such as keyvault://vault-name/secret-name. Never enter the secret itself."
-          />
+          {
+            values.authenticationMethod === 'Secret' ? (
+              <>
+                <SelectField
+                  name="vaultSecretReference"
+                  label="Saved local secret"
+                  value={selectedLocalSecret?.reference ?? ''}
+                  options={vaultSecrets.map((secret) => ({ value: secret.reference, label: secret.name }))}
+                  blankLabel="No local secret selected"
+                  hint="Select a saved secret to use it automatically for tests and schema operations."
+                />
+                <TextField
+                  name="credentialRef"
+                  label="Other credential reference"
+                  value={selectedLocalSecret ? '' : values.credentialRef}
+                  hint="When no local secret is selected, enter another non-secret reference. Never enter the secret itself."
+                />
+                {vaultLoadError && (
+                  <p class="text-sm text-muted" role="status" data-vault-unavailable>
+                    The local vault could not be loaded: {vaultLoadError} You can still enter another credential reference.
+                  </p>
+                )}
+              </>
+            ) : (
+              <input type="hidden" name="credentialRef" value="" />
+            )
+          }
           <div class="flex flex-wrap items-center gap-3 pt-2">
             <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
               Save changes

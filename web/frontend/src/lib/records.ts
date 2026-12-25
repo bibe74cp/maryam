@@ -31,6 +31,11 @@ export const connectionPaths = {
   tables: (id: number) => `/connections/${id}/tables`,
 };
 
+export const vaultPaths = {
+  list: '/vault',
+  delete: (name: string) => `/vault/${encodeURIComponent(name)}/delete`,
+};
+
 // Environments are fixed and identified by their code (DEV, QA or PROD); they can only be viewed and edited.
 export const environmentPaths = {
   list: '/environments',

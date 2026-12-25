@@ -8,10 +8,12 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigurationStore, ConnectionRecord } from './configuration.js';
-import { connectionInputFromBody, connectionTarget, testCredentialFromBody } from './connection-fields.js';
+import { connectionInputFromBody, connectionTarget } from './connection-fields.js';
+import { connectionOperationCredential } from './connection-operation-credential.js';
 import { driverMessage, sanitizeMessage } from './connection-test/categorize.js';
 import { credentialSecrets, type ConnectionTester } from './connection-test/tester.js';
 import type { ConnectionTarget, TestCredential, TestOutcome } from './connection-test/types.js';
+import type { LocalSecretVault } from './local-secret-vault.js';
 import {
   CONNECTION_NOT_FOUND,
   connectionNotFound,
@@ -27,6 +29,7 @@ export interface ConnectionTestRouteOptions {
   store: ConfigurationStore;
   tester: ConnectionTester;
   pendingTestResults: PendingTestResults;
+  vault?: LocalSecretVault;
 }
 
 // Runs the tester and makes sure nothing secret leaves: every message is sanitized again here, and a tester that
@@ -66,7 +69,10 @@ function targetOf(record: ConnectionRecord): ConnectionTarget {
   return connectionTarget(record);
 }
 
-export function registerConnectionTestRoutes(app: FastifyInstance, { store, tester, pendingTestResults }: ConnectionTestRouteOptions): void {
+export function registerConnectionTestRoutes(
+  app: FastifyInstance,
+  { store, tester, pendingTestResults, vault }: ConnectionTestRouteOptions,
+): void {
   app.post('/api/connections/test', async (request, reply) => {
     const body = jsonBody(request);
     const parsed = connectionInputFromBody(body);
@@ -80,7 +86,14 @@ export function registerConnectionTestRoutes(app: FastifyInstance, { store, test
       return replyWithMappedError(reply, error);
     }
 
-    const credential = testCredentialFromBody(input.connectionName ?? '', input.authenticationMethod ?? '', body);
+    const credential = await connectionOperationCredential(
+      vault,
+      input.connectionName ?? '',
+      input.authenticationMethod ?? '',
+      input.credentialRef,
+      body,
+      'test',
+    );
     if ('error' in credential) return replyWithFieldError(reply, credential.error);
 
     const testedTs = pendingTestResults.now();
@@ -97,7 +110,14 @@ export function registerConnectionTestRoutes(app: FastifyInstance, { store, test
     const record = id === undefined ? undefined : await store.getConnection(id);
     if (id === undefined || !record) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
 
-    const credential = testCredentialFromBody(record.connectionName, record.authenticationMethod, jsonBody(request));
+    const credential = await connectionOperationCredential(
+      vault,
+      record.connectionName,
+      record.authenticationMethod,
+      record.credentialRef,
+      jsonBody(request),
+      'test',
+    );
     if ('error' in credential) return replyWithFieldError(reply, credential.error);
 
     const testedTs = new Date();

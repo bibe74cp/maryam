@@ -6,6 +6,7 @@ import { AUTHENTICATION_METHODS_BY_ENGINE, DATABASE_ENGINES, type TestCredential
 import { connectionFormFromRequest, emptyConnectionForm, type ConnectionFormValues } from './crud-forms.ts';
 import { fieldRaw, fieldText } from './forms.ts';
 import { failureCategoryLabel } from './options.ts';
+import { credentialReferenceFromForm } from './vault.ts';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -50,7 +51,11 @@ export function emptyWizardValues(): ConnectionFormValues {
 // on each step. Credential fields are not read here.
 export function wizardValuesFromRequest(form: FormData): ConnectionFormValues {
   const values = connectionFormFromRequest(form);
-  return withoutTestCredential({ ...values, databaseEngine: values.databaseEngine || 'SQL Server' });
+  return withoutTestCredential({
+    ...values,
+    databaseEngine: values.databaseEngine || 'SQL Server',
+    credentialRef: credentialReferenceFromForm(form, values.credentialRef),
+  });
 }
 
 // Returns the values without any test credential field, whatever object they come in.
@@ -109,6 +114,9 @@ export function checkStep(step: WizardStep, values: ConnectionFormValues): StepP
       step,
       message: `Authentication method '${values.authenticationMethod}' is not allowed for ${values.databaseEngine}. Choose one of the methods offered.`,
     };
+  }
+  if (step === 3 && values.authenticationMethod === 'Secret' && values.credentialRef.trim() === '') {
+    return { step, message: 'Select a saved local secret or enter a credential reference.' };
   }
   return undefined;
 }

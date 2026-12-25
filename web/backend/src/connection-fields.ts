@@ -114,6 +114,7 @@ function credentialFromBody(
   authenticationMethod: string,
   body: JsonObject,
   discovery: boolean,
+  requireSecretPassword = true,
 ): { credential: TestCredential | undefined } | { error: FieldError } {
   const password = textField(body, 'password');
   const domain = textField(body, 'domain')?.trim() ?? null;
@@ -132,7 +133,7 @@ function credentialFromBody(
         },
       };
     }
-    if (!present(password)) {
+    if (!present(password) && requireSecretPassword) {
       return {
         error: {
           code: CREDENTIAL_MISSING,
@@ -140,7 +141,7 @@ function credentialFromBody(
         },
       };
     }
-    return { credential: { kind: 'password', password } };
+    return { credential: present(password) ? { kind: 'password', password } : undefined };
   }
 
   if (authenticationMethod === 'Integrated') {
@@ -166,6 +167,15 @@ function credentialFromBody(
     };
   }
   return { credential: undefined };
+}
+
+export function operationCredentialFromBody(
+  connectionName: string,
+  authenticationMethod: string,
+  body: JsonObject,
+  discovery: boolean,
+): { credential: TestCredential | undefined } | { error: FieldError } {
+  return credentialFromBody(connectionName, authenticationMethod, body, discovery, false);
 }
 
 export function testCredentialFromBody(

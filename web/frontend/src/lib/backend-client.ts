@@ -14,6 +14,7 @@ import type {
   SchemaSyncResult,
   EnvironmentChange,
   EnvironmentRecord,
+  LocalSecretMetadata,
   ServerChange,
   ServerInput,
   ServerRecord,
@@ -74,6 +75,10 @@ export interface BackendClient {
     credential: TestCredentialFields,
   ): Promise<ApiResult<SchemaDiscoveryResponse>>;
   syncConnectionSchema(connectionId: number, input: SchemaSyncRequest): Promise<ApiResult<SchemaSyncResult>>;
+
+  listVaultSecrets(): Promise<ApiResult<LocalSecretMetadata[]>>;
+  saveVaultSecret(name: string, value: string): Promise<ApiResult<LocalSecretMetadata>>;
+  deleteVaultSecret(name: string): Promise<ApiResult<{ ok: true }>>;
 
   listEnvironments(): Promise<ApiResult<EnvironmentRecord[]>>;
   getEnvironment(environmentCode: string): Promise<ApiResult<EnvironmentRecord>>;
@@ -207,6 +212,12 @@ export function createBackendClient(
         input,
         SCHEMA_SYNC_TIMEOUT_MS,
       ),
+
+    listVaultSecrets: () => request<LocalSecretMetadata[]>('GET', '/api/vault/secrets'),
+    saveVaultSecret: (name, value) =>
+      request<LocalSecretMetadata>('PUT', `/api/vault/secrets/${encodeURIComponent(name)}`, { value }),
+    deleteVaultSecret: (name) =>
+      request<{ ok: true }>('DELETE', `/api/vault/secrets/${encodeURIComponent(name)}`),
 
     listEnvironments: () => request<EnvironmentRecord[]>('GET', '/api/environments'),
     getEnvironment: (environmentCode) =>

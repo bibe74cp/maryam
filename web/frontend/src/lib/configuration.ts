@@ -47,6 +47,11 @@ export interface ConnectionRecord {
   lastTest: ConnectionTestResult | null;
 }
 
+export interface LocalSecretMetadata {
+  name: string;
+  reference: string;
+}
+
 export type TestOutcome =
   | { succeeded: true; serverVersion: string }
   | { succeeded: false; category: string; message: string };

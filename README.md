@@ -95,7 +95,7 @@ Maryam only **records metadata** about each client's servers and databases. Each
 
 ### With Docker
 
-Requirements: Docker with Compose. Copy `.env.example` to `.env`, set the SQL Server password and accept the SQL Server licence there, then:
+Requirements: Docker with Compose. The optional Windows local vault also requires Node.js 24 or later on the host. Copy `.env.example` to `.env`, set the SQL Server password and accept the SQL Server licence there, then:
 
 ```powershell
 docker-compose up -d              # SQL Server 2025 with the Maryam database deployed (127.0.0.1:1433), the backend (127.0.0.1:3000) and the web page (http://127.0.0.1:4321)

@@ -6,6 +6,7 @@ import type { ConnectionRecord } from './configuration.js';
 import { connectionFingerprint } from './pending-test-results.js';
 import { createSchemaDiscoverer } from './schema-discovery/discoverer.js';
 import type { SchemaDiscoverer, SchemaDiscoveryAdapter, SchemaDiscoveryOutcome } from './schema-discovery/types.js';
+import { localSecretReference, type LocalSecretVault } from './local-secret-vault.js';
 import type {
   ConnectionSourceRecord,
   SchemaMetadataStore,
@@ -167,6 +168,67 @@ test('discovery passes transient credentials to the discoverer and returns only 
   assert.equal(response.body.includes('transient-pass'), false);
   assert.deepEqual(calls[0]?.credential, { kind: 'password', password: 'transient-pass' });
   assert.equal(metadata.calls.sync, 0);
+});
+
+test('discovery and synchronization resolve the saved local secret separately and redact failures', async () => {
+  const configuration = seededStore();
+  const reference = localSecretReference('crm-reader');
+  const record = configuration.connections.get(3);
+  assert.ok(record);
+  const connection = { ...record, credentialRef: reference };
+  configuration.connections.set(3, connection);
+
+  const passwords = ['schema-secret-first', 'schema-secret-second'];
+  const resolvedNames: string[] = [];
+  const vault: LocalSecretVault = {
+    async list() {
+      return [];
+    },
+    async save(name) {
+      return { name, reference: localSecretReference(name) };
+    },
+    async resolve(name) {
+      resolvedNames.push(name);
+      return passwords[resolvedNames.length - 1];
+    },
+    async delete() {
+      return true;
+    },
+  };
+  const adapter: SchemaDiscoveryAdapter = {
+    async discover(_target, credential) {
+      assert.equal(credential?.kind, 'password');
+      throw new Error(`driver echoed ${credential?.kind === 'password' ? credential.password : ''}`);
+    },
+  };
+  const discoverer = createSchemaDiscoverer({ adapters: { 'SQL Server': adapter } });
+  const logLines: string[] = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      logLines.push(String(chunk));
+      callback();
+    },
+  });
+  const metadata = fakeMetadataStore();
+  const app = appWith(configuration, {
+    schemaMetadataStore: metadata.store,
+    schemaDiscoverer: discoverer,
+    localSecretVault: vault,
+    logger: { level: 'info', stream },
+  });
+
+  const browse = await send(app, 'POST', '/api/connections/3/schema', {});
+  const synchronize = await send(app, 'POST', '/api/connections/3/schema/sync', validSyncBody(connection, { password: '' }));
+
+  assert.equal(browse.statusCode, 502);
+  assert.equal(synchronize.statusCode, 502);
+  assert.deepEqual(resolvedNames, ['crm-reader', 'crm-reader']);
+  for (const response of [browse, synchronize]) {
+    for (const password of passwords) assert.equal(response.body.includes(password), false);
+  }
+  assert.equal(logLines.join('\n').includes('schema-secret-'), false);
+  assert.equal(metadata.calls.sync, 0);
+  await app.close();
 });
 
 test('malformed, empty, duplicate and invalid-scope selections are rejected before metadata access or discovery', async () => {
