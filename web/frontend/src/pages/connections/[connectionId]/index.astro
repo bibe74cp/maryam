@@ -71,6 +71,16 @@ const port = record ? defaultPort(record.databaseEngine) : undefined;
             <h1 class="mt-1 text-2xl font-semibold tracking-tight">{record.connectionName}</h1>
           </div>
           <div class="flex gap-3">
+            {
+              ['SQL Server', 'PostgreSQL'].includes(record.databaseEngine) && (
+                <a
+                  href={connectionPaths.tables(record.connectionId)}
+                  class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
+                >
+                  Browse tables
+                </a>
+              )
+            }
             <a
               href={connectionPaths.edit(record.connectionId)}
               class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"

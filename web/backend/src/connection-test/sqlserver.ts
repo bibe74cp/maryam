@@ -19,7 +19,12 @@ export type SqlServerPoolFactory = (config: sql.config) => SqlServerPool;
 const createPool: SqlServerPoolFactory = (config) => new sql.ConnectionPool(config);
 
 // Builds the driver configuration: user and password for Secret, NTLM with a domain account for Integrated.
-export function sqlServerConfig(target: ConnectionTarget, credential: TestCredential, timeouts: TestTimeouts): sql.config {
+export function sqlServerConfig(
+  target: ConnectionTarget,
+  credential: TestCredential,
+  timeouts: TestTimeouts,
+  appName = 'Maryam connection test',
+): sql.config {
   const base: sql.config = {
     server: target.serverName,
     port: target.port ?? DEFAULT_PORTS['SQL Server'],
@@ -31,7 +36,7 @@ export function sqlServerConfig(target: ConnectionTarget, credential: TestCreden
     options: {
       encrypt: target.requiresEncryption,
       trustServerCertificate: target.allowUntrustedCertificate,
-      appName: 'Maryam connection test',
+      appName,
     },
   };
 

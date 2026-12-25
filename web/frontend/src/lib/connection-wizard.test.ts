@@ -133,6 +133,17 @@ test('the review step asks for the credential the method needs, and reads only t
   assert.deepEqual(testCredentialFromRequest(posted, 'ManagedIdentity'), {});
 });
 
+test('each browse or sync retry reads only the newly submitted credential fields', () => {
+  const firstRequest = form({ password: 'one-time-password' });
+  const firstCredential = testCredentialFromRequest(firstRequest, 'Secret');
+  assert.deepEqual(firstCredential, { password: 'one-time-password' });
+
+  const retryRequest = form({ password: '' });
+  const retryCredential = testCredentialFromRequest(retryRequest, 'Secret');
+  assert.deepEqual(retryCredential, { password: '' });
+  assert.equal(JSON.stringify(retryCredential).includes('one-time-password'), false);
+});
+
 test('the note before saving says how the connection will be saved', () => {
   assert.match(saveNote(undefined), /saved as untested/);
   assert.match(saveNote({ succeeded: true, serverVersion: 'PostgreSQL 17' }), /successful test will be saved/);

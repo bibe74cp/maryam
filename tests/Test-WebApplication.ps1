@@ -160,7 +160,11 @@ function Get-Http {
         }
         if ($session) { $null = $request.Headers.TryAddWithoutValidation('Cookie', $session) }
         if ($Form -and $Form.Count -gt 0) {
-            $pairs = $Form.GetEnumerator() | ForEach-Object { "$([Uri]::EscapeDataString([string]$_.Key))=$([Uri]::EscapeDataString([string]$_.Value))" }
+            $pairs = foreach ($entry in $Form.GetEnumerator()) {
+                foreach ($value in @($entry.Value)) {
+                    "$([Uri]::EscapeDataString([string]$entry.Key))=$([Uri]::EscapeDataString([string]$value))"
+                }
+            }
             $request.Content = [System.Net.Http.StringContent]::new(($pairs -join '&'), [System.Text.Encoding]::UTF8, 'application/x-www-form-urlencoded')
         }
         $response = $client.SendAsync($request).GetAwaiter().GetResult()
@@ -247,6 +251,23 @@ function Invoke-Query([string] $Query, [string] $Db = $database) {
     $lines = & docker exec $id /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $password -C -b -h -1 -W -d $Db -Q "SET NOCOUNT ON; $Query" 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Query failed: $($lines -join ' ')" }
     return ,@($lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+}
+
+function Invoke-QueryBatch([string] $Query, [string] $Db = $database) {
+    $id = Get-ContainerId 'sqlserver'
+    $lines = & docker exec $id /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $password -C -b -h -1 -W -d $Db -Q $Query 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Query batch failed: $($lines -join ' ')" }
+    return ,@($lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+}
+
+function Invoke-PostgresQuery([string] $DatabaseName, [string] $Query) {
+    Start-PostgresTarget
+    $id = (Invoke-Compose -Arguments @('--profile', 'test', 'ps', '-a', '-q', 'postgres-test')).Output -split "`r?`n" |
+        Where-Object { $_ -match '^[0-9a-f]{12,}$' } | Select-Object -First 1
+    if (-not $id) { throw 'The throwaway PostgreSQL target has no container.' }
+    $lines = & docker exec $id psql -v ON_ERROR_STOP=1 -U postgres -d $DatabaseName -c $Query 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL fixture query failed: $($lines -join ' ')" }
+    return ,@($lines)
 }
 
 $script:stackReady = $false
@@ -388,6 +409,55 @@ function Assert-FormError($Response, [string] $Expected) {
     Assert-True ($Response.Status -eq 200) "A rejected form should be shown again with status 200, got $($Response.Status)."
     $alert = Get-Alert $Response.Body
     Assert-True ($alert -match (Get-HtmlPattern $Expected)) "Expected the error '$Expected', got '$alert'."
+}
+
+function Get-FormInputValue([string] $Html, [string] $Name) {
+    $escapedName = [regex]::Escape($Name)
+    $tag = [regex]::Match($Html, "<input\b(?=[^>]*\bname=`"$escapedName`")[^>]*>").Value
+    if (-not $tag) { throw "The rendered form has no input named '$Name'." }
+    $value = [regex]::Match($tag, '\bvalue="([^"]*)"')
+    if (-not $value.Success) { throw "The rendered form input '$Name' has no value." }
+    return [System.Net.WebUtility]::HtmlDecode($value.Groups[1].Value)
+}
+
+function Get-SchemaDiscoveryState([string] $Html) {
+    return Get-FormInputValue $Html 'discoveryState'
+}
+
+function Send-SchemaSync {
+    param(
+        [int] $ConnectionId,
+        [string] $Html,
+        [string] $SchemaName,
+        [string[]] $SelectedTableNames,
+        [hashtable] $Scopes,
+        [string] $Password,
+        [string] $SourceId = '',
+        [string] $NewSourceName = ''
+    )
+    $state = Get-SchemaDiscoveryState $Html
+    $discovery = ConvertFrom-Json -InputObject $state
+    $tables = @($discovery.tables)
+    $selected = [System.Collections.Generic.List[string]]::new()
+    $form = @{
+        intent = 'sync'
+        discoveryState = $state
+        sourceId = $SourceId
+        newSourceName = $NewSourceName
+        password = $Password
+    }
+    foreach ($tableName in $SelectedTableNames) {
+        $matches = @($tables | Where-Object { $_.schemaName -ceq $SchemaName -and $_.tableName -ceq $tableName })
+        $available = ($tables | ForEach-Object { "$($_.schemaName).$($_.tableName)" }) -join ', '
+        Assert-True ($matches.Count -eq 1) "Expected exactly one discovered table named $SchemaName.$tableName; found: $available."
+        $identity = ConvertTo-Json -InputObject @([string]$matches[0].schemaName, [string]$matches[0].tableName) -Compress
+        $selected.Add($identity)
+        $scope = [string]$Scopes[$tableName]
+        if ($scope -notin 'COMMON', 'ENVIRONMENT') { throw "No valid landing scope was provided for $tableName." }
+        $form["landingScope:$identity"] = $scope
+    }
+    $form['selectedTable'] = @($selected)
+    return Send-Form "connections/$ConnectionId/tables" $form
 }
 
 try {
@@ -928,6 +998,168 @@ services:
         $null = Send-Form "connections/$connectionId/delete"
         $null = Send-Form "clients/$clientId/delete"
         $script:connectionPasswords = @($wrongPassword, $postgresPassword, $password)
+    }
+
+    Test-Case 'schema discovery browses and synchronizes SQL Server and PostgreSQL tables additively' {
+        Ensure-Stack
+        Start-PostgresTarget
+
+        foreach ($engine in 'SQL Server', 'PostgreSQL') {
+            $clientCode = New-Code 'SCDCLI'
+            $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+            $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+            Assert-True ($clientId -ne '') "Creating the $engine discovery client should succeed, got $($createdClient.Status)."
+
+            $schemaName = New-Code 'SCD'
+            $sourceDatabase = if ($engine -eq 'SQL Server') { New-Code 'SCDB' } else { 'postgres' }
+            if ($engine -eq 'SQL Server') {
+                Invoke-QueryBatch "CREATE DATABASE [$sourceDatabase] COLLATE Latin1_General_100_CS_AS;" 'master'
+                Invoke-QueryBatch "CREATE SCHEMA [$schemaName];" $sourceDatabase
+                Invoke-QueryBatch @"
+CREATE TABLE [$schemaName].[TOne] ([Id] INT NOT NULL PRIMARY KEY, [MutableValue] VARCHAR(40) NOT NULL, [RemovedColumn] VARCHAR(20) NULL);
+CREATE TABLE [$schemaName].[TTwo] ([Id] BIGINT NOT NULL PRIMARY KEY, [Amount] DECIMAL(12,2) NULL);
+CREATE TABLE [$schemaName].[TThree] ([Id] INT NOT NULL PRIMARY KEY, [Label] NVARCHAR(30) NULL);
+"@ $sourceDatabase
+                $serverName = 'sqlserver'
+                $loginName = 'sa'
+                $credential = $password
+            }
+            else {
+                Invoke-PostgresQuery $sourceDatabase @"
+CREATE SCHEMA "$schemaName";
+CREATE TABLE "$schemaName"."TOne" ("Id" integer PRIMARY KEY, "MutableValue" varchar(40) NOT NULL, "RemovedColumn" varchar(20));
+CREATE TABLE "$schemaName"."TTwo" ("Id" bigint PRIMARY KEY, "Amount" numeric(12,2));
+CREATE TABLE "$schemaName"."TThree" ("Id" integer PRIMARY KEY, "Label" varchar(30));
+"@
+                $serverName = 'postgres-test'
+                $loginName = 'postgres'
+                $credential = $postgresPassword
+            }
+
+            $connectionName = New-Code 'SCDCX'
+            $credentialRef = if ($engine -eq 'SQL Server') { 'env://MSSQL_SA_PASSWORD' } else { 'env://POSTGRES_TEST_PASSWORD' }
+            $serverFields = if ($engine -eq 'SQL Server') {
+                @{ serverName = $serverName; port = ''; databaseName = $sourceDatabase; requiresEncryption = 'true'; allowUntrustedCertificate = 'true' }
+            }
+            else {
+                @{ serverName = $serverName; port = ''; databaseName = $sourceDatabase; requiresEncryption = 'false'; allowUntrustedCertificate = 'false' }
+            }
+            $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = $engine } `
+                $serverFields `
+                @{ authenticationMethod = 'Secret'; loginName = $loginName; credentialRef = $credentialRef }
+            $saved = Send-WizardStep $review 'save'
+            Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving the $engine discovery connection failed: $($saved.Status) $(Get-Alert $saved.Body)"
+            $connectionId = [int]$Matches[1]
+
+            $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+            Assert-True ($detail.Status -eq 200 -and $detail.Body -match ('href="/connections/' + $connectionId + '/tables"[^>]*>\s*Browse tables\s*</a>')) 'The connection detail should link to its table browser.'
+            $test = Send-Form "connections/$connectionId" @{ password = $credential }
+            $testOutcome = Get-TestOutcome $test.Body
+            Assert-True ($test.Status -eq 200 -and $testOutcome.State -eq 'succeeded') "The $engine connection test should succeed before discovery; got status $($test.Status), outcome $($testOutcome.State) $($testOutcome.Category), alert '$(Get-Alert $test.Body)'."
+            Assert-PasswordFieldEmpty $test.Body
+            $testSnapshot = (Invoke-Query "SELECT CONCAT(COALESCE(CONVERT(VARCHAR(19), [LastTestedTs], 126), 'untested'), '|', COALESCE([LastTestStatus], ''), '|', COALESCE([LastTestFailureCategory], ''), '|', COALESCE([LastTestMessage], '')) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId")[0]
+            Assert-True ($testSnapshot -match '\|Succeeded\|') "The $engine connection's successful test should be persisted before discovery."
+
+            $browserPath = "connections/$connectionId/tables"
+            $initialBrowser = Get-Http (Get-FrontendPageUrl $browserPath)
+            Assert-True ($initialBrowser.Status -eq 200 -and $initialBrowser.Body -match 'data-schema-browser') "The $engine schema browser should open, got $($initialBrowser.Status)."
+            Assert-True ($initialBrowser.Body -match '<form[^>]*data-discovery-form[\s\S]*?<button[^>]*>\s*Browse tables\s*</button>') 'The initial Browse tables button should be enabled before any Source or table selection exists.'
+
+            $sourceName = New-Code 'SCDSRC'
+            $wrongPassword = 'Wrong-schema-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+            $badBrowse = Send-Form $browserPath @{ intent = 'browse'; password = $wrongPassword }
+            Assert-True ($badBrowse.Status -eq 200 -and (Get-Alert $badBrowse.Body) -ne '') "An invalid $engine credential should produce an explicit browse error."
+            Assert-True (-not $badBrowse.Body.Contains($wrongPassword)) "The failed $engine browse must not echo its password."
+            Assert-PasswordFieldEmpty $badBrowse.Body
+            $sourceCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[Source] WHERE [ConnectionId] = $connectionId AND [SourceName] = N'$sourceName'")[0]
+            Assert-True ($sourceCount -eq '0') "A failed $engine browse must not create a Source."
+
+            $browse = Send-Form $browserPath @{ intent = 'browse'; password = $credential }
+            Assert-True ($browse.Status -eq 200 -and $browse.Body -match 'data-discovery-results') "Browsing the $engine tables should succeed: $(Get-Alert $browse.Body)"
+            Assert-True ($browse.Body.Contains($schemaName) -and $browse.Body.Contains('Effective database:') -and $browse.Body.Contains('MutableValue') -and $browse.Body.Contains('RemovedColumn')) "The $engine browser should show its database, schema and discovered columns."
+            Assert-True ($browse.Body -match 'name="selectedTable"') 'The discovered tables should have independent selection controls.'
+
+            $newScopes = @{ TOne = 'COMMON'; TTwo = 'ENVIRONMENT' }
+            $createdSource = Send-SchemaSync $connectionId $browse.Body $schemaName @('TOne', 'TTwo') $newScopes $credential '' $sourceName
+            Assert-True ($createdSource.Status -eq 200 -and $createdSource.Body -match 'Synchronization completed') "The first $engine synchronization should create a Source and import both tables: $(Get-Alert $createdSource.Body)"
+            $sourceIdText = (Invoke-Query "SELECT [SourceId] FROM [meta].[Source] WHERE [ConnectionId] = $connectionId AND [SourceName] = N'$sourceName'")[0]
+            Assert-True ($sourceIdText -match '^\d+$') "The $engine Source should be persisted after synchronization."
+            $sourceId = [int]$sourceIdText
+            $tableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName'")[0]
+            $columnCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[SchemaName] = N'$schemaName'")[0]
+            Assert-True ($tableCount -eq '2' -and $columnCount -eq '5') "The initial $engine import should persist two selected tables and five columns, got $tableCount tables and $columnCount columns."
+            $scopeCounts = (Invoke-Query "SELECT CONCAT(SUM(CASE WHEN [LandingScope] = 'COMMON' THEN 1 ELSE 0 END), '|', SUM(CASE WHEN [LandingScope] = 'ENVIRONMENT' THEN 1 ELSE 0 END)) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId")[0]
+            Assert-True ($scopeCounts -eq '1|1') "The $engine import should persist COMMON and ENVIRONMENT scopes, got '$scopeCounts'."
+            Assert-True ($createdSource.Body -match 'Existing tables retain their') 'After creation, the selected Source should be available for subsequent syncs with retained scopes.'
+
+            $repeat = Send-SchemaSync $connectionId $createdSource.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
+            Assert-True ($repeat.Status -eq 200 -and $repeat.Body -match 'No metadata changes were needed' -and $repeat.Body -match '0 tables added, 0 tables changed, 0 columns added and 0 columns changed') "An identical $engine synchronization should be a no-op."
+
+            $addThird = Send-SchemaSync $connectionId $repeat.Body $schemaName @('TThree') @{ TThree = 'COMMON' } $credential "$sourceId" ''
+            Assert-True ($addThird.Status -eq 200 -and $addThird.Body -match 'Synchronization completed') "A second $engine sync should add the previously unchecked table."
+            $tableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName'")[0]
+            Assert-True ($tableCount -eq '3') "The $engine Source should now hold three tables."
+
+            if ($engine -eq 'SQL Server') {
+                Invoke-QueryBatch "DROP TABLE [$schemaName].[TThree];" $sourceDatabase
+            }
+            else {
+                Invoke-PostgresQuery $sourceDatabase "DROP TABLE `"$schemaName`".`"TThree`";"
+            }
+            $freshBrowse = Send-Form $browserPath @{ intent = 'browse'; password = $credential }
+            Assert-True ($freshBrowse.Status -eq 200 -and $freshBrowse.Body -notmatch [regex]::Escape("$schemaName.TThree")) "The dropped $engine table should be absent from a fresh discovery."
+            $preserveAbsent = Send-SchemaSync $connectionId $freshBrowse.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
+            Assert-True ($preserveAbsent.Status -eq 200 -and $preserveAbsent.Body -match 'No metadata changes were needed') "Syncing two $engine tables must not change absent metadata."
+            $tableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName'")[0]
+            $absentCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName' AND [TableName] = N'TThree'")[0]
+            Assert-True ($tableCount -eq '3' -and $absentCount -eq '1') "The absent $engine table should remain in metadata after synchronization."
+
+            if ($engine -eq 'SQL Server') {
+                Invoke-QueryBatch "ALTER TABLE [$schemaName].[TOne] ALTER COLUMN [MutableValue] NVARCHAR(80) NOT NULL; ALTER TABLE [$schemaName].[TOne] DROP COLUMN [RemovedColumn];" $sourceDatabase
+                $expectedType = 'nvarchar(80)'
+            }
+            else {
+                Invoke-PostgresQuery $sourceDatabase "ALTER TABLE `"$schemaName`".`"TOne`" ALTER COLUMN `"MutableValue`" TYPE varchar(80); ALTER TABLE `"$schemaName`".`"TOne`" DROP COLUMN `"RemovedColumn`";"
+                $expectedType = 'character varying(80)'
+            }
+            $changedBrowse = Send-Form $browserPath @{ intent = 'browse'; password = $credential }
+            Assert-True ($changedBrowse.Status -eq 200 -and $changedBrowse.Body.Contains($expectedType) -and $changedBrowse.Body -notmatch 'Column</th>\s*<th[^>]*>Type</th>[\s\S]*RemovedColumn') "The refreshed $engine discovery should show the changed type and omit the dropped column."
+            $refresh = Send-SchemaSync $connectionId $changedBrowse.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
+            Assert-True ($refresh.Status -eq 200 -and $refresh.Body -match '1 tables changed' -and $refresh.Body -match '1 columns changed') "The changed $engine definition should refresh exactly one table and one column."
+            $changedTypeCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[TableName] = N'TOne' AND c.[ColumnName] = N'MutableValue' AND c.[DataType] = N'$expectedType'")[0]
+            $retainedColumnCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[TableName] = N'TOne' AND c.[ColumnName] = N'RemovedColumn'")[0]
+            Assert-True ($changedTypeCount -eq '1' -and $retainedColumnCount -eq '1') "The changed $engine column should update while the absent column remains recorded."
+            $finalScopes = (Invoke-Query "SELECT CONCAT(SUM(CASE WHEN [LandingScope] = 'COMMON' THEN 1 ELSE 0 END), '|', SUM(CASE WHEN [LandingScope] = 'ENVIRONMENT' THEN 1 ELSE 0 END)) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId")[0]
+            Assert-True ($finalScopes -eq '2|1') "The $engine synchronization should retain existing table scopes."
+
+            $rollbackSourceName = New-Code 'SCDRB'
+            Invoke-QueryBatch @"
+CREATE TRIGGER [meta].[TR_SchemaDiscoveryRollbackProbe]
+ON [meta].[SourceColumn]
+AFTER INSERT
+AS
+BEGIN
+    THROW 52000, 'Schema discovery rollback verification.', 1;
+END
+"@
+            try {
+                $rollback = Send-SchemaSync $connectionId $refresh.Body $schemaName @('TOne') @{ TOne = 'COMMON' } $credential '' $rollbackSourceName
+    Assert-True ($rollback.Status -eq 200 -and (Get-Alert $rollback.Body) -ne '') "A metadata failure during column insertion should be shown as an error; got status $($rollback.Status) and alert '$(Get-Alert $rollback.Body)'."
+                Assert-True (-not $rollback.Body.Contains($credential)) 'A failed synchronization must not echo its credential.'
+                Assert-PasswordFieldEmpty $rollback.Body
+            }
+            finally {
+                Invoke-QueryBatch 'DROP TRIGGER [meta].[TR_SchemaDiscoveryRollbackProbe];'
+            }
+            $rollbackSourceCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[Source] WHERE [ConnectionId] = $connectionId AND [SourceName] = N'$rollbackSourceName'")[0]
+            $rollbackTableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] AS t JOIN [meta].[Source] AS s ON s.[SourceId] = t.[SourceId] WHERE s.[ConnectionId] = $connectionId AND s.[SourceName] = N'$rollbackSourceName'")[0]
+            $rollbackColumnCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] JOIN [meta].[Source] AS s ON s.[SourceId] = t.[SourceId] WHERE s.[ConnectionId] = $connectionId AND s.[SourceName] = N'$rollbackSourceName'")[0]
+            Assert-True ($rollbackSourceCount -eq '0' -and $rollbackTableCount -eq '0' -and $rollbackColumnCount -eq '0') "The failed $engine synchronization must roll back the new Source, tables and columns."
+
+            $finalTestSnapshot = (Invoke-Query "SELECT CONCAT(COALESCE(CONVERT(VARCHAR(19), [LastTestedTs], 126), 'untested'), '|', COALESCE([LastTestStatus], ''), '|', COALESCE([LastTestFailureCategory], ''), '|', COALESCE([LastTestMessage], '')) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId")[0]
+            $finalDetail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
+            Assert-True ($finalTestSnapshot -ceq $testSnapshot -and (Get-LatestTestState $finalDetail.Body) -eq 'succeeded') "Browsing and synchronizing $engine tables must leave the latest connection test unchanged."
+        }
     }
 
     Test-Case 'no connection test password appears in a page or a container log' {

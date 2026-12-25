@@ -24,6 +24,7 @@ test('record pages follow the list, detail, edit, delete pattern', () => {
   assert.equal(serverPaths.detail(3), '/servers/3');
   assert.equal(clientDatabasePaths.edit(5), '/client-databases/5/edit');
   assert.equal(connectionPaths.remove(9), '/connections/9/delete');
+  assert.equal(connectionPaths.tables(9), '/connections/9/tables');
 });
 
 test('environment pages are keyed by code and offer no create or delete address', () => {

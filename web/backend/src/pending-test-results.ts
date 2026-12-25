@@ -6,8 +6,21 @@
 // A backend restart loses the entries; the connection is then saved as untested.
 
 import { createHash } from 'node:crypto';
-import type { ConnectionInput } from './configuration.js';
 import type { TestOutcome } from './connection-test/types.js';
+
+export interface ConnectionFingerprintValues {
+  clientCode: string | null;
+  connectionName: string | null;
+  databaseEngine: string | null;
+  serverName: string | null;
+  port: number | null;
+  databaseName: string | null;
+  authenticationMethod: string | null;
+  loginName: string | null;
+  credentialRef: string | null;
+  requiresEncryption: boolean;
+  allowUntrustedCertificate: boolean;
+}
 
 export const PENDING_RESULT_TTL_MS = 15 * 60 * 1000;
 
@@ -18,7 +31,7 @@ export interface PendingTestResult {
 }
 
 // SHA-256 of the values in a fixed order, so the same values always give the same fingerprint.
-export function connectionFingerprint(input: ConnectionInput): string {
+export function connectionFingerprint(input: ConnectionFingerprintValues): string {
   const canonical = JSON.stringify([
     input.clientCode,
     input.connectionName,

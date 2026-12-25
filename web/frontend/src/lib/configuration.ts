@@ -67,6 +67,58 @@ export interface TestCredentialFields {
   windowsUserName?: string;
 }
 
+export type LandingScope = 'COMMON' | 'ENVIRONMENT';
+
+export interface ConnectionSourceTable {
+  schemaName: string;
+  tableName: string;
+  landingScope: LandingScope;
+}
+
+export interface ConnectionSourceRecord {
+  sourceId: number;
+  sourceName: string;
+  sourceType: string;
+  connectionId: number;
+  tables: ConnectionSourceTable[];
+}
+
+export interface DiscoveredColumn {
+  columnName: string;
+  dataType: string;
+  isNullable: boolean;
+  ordinalPosition: number;
+  isPrimaryKey: boolean;
+}
+
+export interface DiscoveredTable {
+  schemaName: string;
+  tableName: string;
+  columns: DiscoveredColumn[];
+}
+
+export interface SchemaDiscoveryResponse {
+  connectionFingerprint: string;
+  databaseName: string;
+  tables: DiscoveredTable[];
+}
+
+export interface SchemaSyncRequest extends TestCredentialFields {
+  connectionFingerprint: string;
+  databaseName: string;
+  sourceId?: number;
+  newSourceName?: string;
+  tables: ConnectionSourceTable[];
+}
+
+export interface SchemaSyncResult {
+  sourceId: number;
+  tablesAdded: number;
+  tablesUpdated: number;
+  columnsAdded: number;
+  columnsUpdated: number;
+}
+
 export interface EnvironmentRecord {
   environmentCode: string;
   environmentName: string;

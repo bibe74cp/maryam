@@ -8,6 +8,7 @@ interface RecordedRequest {
   method: string;
   headers: Record<string, string>;
   body: string | undefined;
+  signal: AbortSignal | null;
 }
 
 function fakeFetch(status: number, body: unknown, extraHeaders: Record<string, string> = {}) {
@@ -22,6 +23,7 @@ function fakeFetch(status: number, body: unknown, extraHeaders: Record<string, s
       method: init?.method ?? 'GET',
       headers,
       body: typeof init?.body === 'string' ? init.body : undefined,
+      signal: init?.signal ?? null,
     });
     return new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: extraHeaders });
   };
@@ -177,4 +179,63 @@ test('connection tests post the values and the credential once, with a longer ti
   await client.testSavedConnection(12, { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
   assert.equal(fake.calls[1].url, 'http://backend:3000/api/connections/12/test');
   assert.deepEqual(JSON.parse(fake.calls[1].body ?? 'null'), { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
+});
+
+test('schema source, discovery and sync methods forward session and request data without retaining credentials', async () => {
+  const fake = fakeFetch(200, {});
+  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', fake.fetchImpl);
+  const credentials = { domain: 'CORP', windowsUserName: 'alice', password: 'transient-pass' };
+  const syncInput = {
+    connectionFingerprint: 'fingerprint',
+    databaseName: 'CRM',
+    sourceId: 12,
+    tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'ENVIRONMENT' as const }],
+    ...credentials,
+  };
+
+  await client.listConnectionSources(12);
+  await client.discoverConnectionSchema(12, credentials);
+  await client.syncConnectionSchema(12, syncInput);
+
+  assert.deepEqual(
+    fake.calls.map(({ url, method, headers }) => ({ url, method, cookie: headers.cookie })),
+    [
+      { url: 'http://backend:3000/api/connections/12/sources', method: 'GET', cookie: 'maryam_session=abc' },
+      { url: 'http://backend:3000/api/connections/12/schema', method: 'POST', cookie: 'maryam_session=abc' },
+      { url: 'http://backend:3000/api/connections/12/schema/sync', method: 'POST', cookie: 'maryam_session=abc' },
+    ],
+  );
+  assert.equal(fake.calls[0]?.body, undefined);
+  assert.deepEqual(JSON.parse(fake.calls[1]?.body ?? 'null'), credentials);
+  assert.deepEqual(JSON.parse(fake.calls[2]?.body ?? 'null'), syncInput);
+  assert.equal(fake.calls[1]?.headers['content-type'], 'application/json');
+  assert.equal(fake.calls[2]?.headers['content-type'], 'application/json');
+  assert.equal(JSON.stringify(fake.calls[1]?.body).includes('fingerprint'), false, 'discovery does not reuse sync state');
+});
+
+test('schema discovery and synchronization requests use bounded extended timeouts', async () => {
+  const fake = fakeFetch(200, {});
+  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', fake.fetchImpl);
+  const originalTimeout = AbortSignal.timeout;
+  const timeoutValues: number[] = [];
+  AbortSignal.timeout = (milliseconds) => {
+    timeoutValues.push(milliseconds);
+    return originalTimeout(milliseconds);
+  };
+
+  try {
+    await client.discoverConnectionSchema(12, { password: 'secret' });
+    await client.syncConnectionSchema(12, {
+      connectionFingerprint: 'fingerprint',
+      databaseName: 'CRM',
+      newSourceName: 'CRM Source',
+      tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' }],
+      password: 'secret',
+    });
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+
+  assert.deepEqual(timeoutValues, [35_000, 45_000]);
+  assert.ok(fake.calls.every((call) => call.signal instanceof AbortSignal));
 });

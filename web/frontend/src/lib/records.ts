@@ -26,7 +26,10 @@ function recordPaths(base: string): RecordPaths {
 export const clientPaths = recordPaths('/clients');
 export const serverPaths = recordPaths('/servers');
 export const clientDatabasePaths = recordPaths('/client-databases');
-export const connectionPaths = recordPaths('/connections');
+export const connectionPaths = {
+  ...recordPaths('/connections'),
+  tables: (id: number) => `/connections/${id}/tables`,
+};
 
 // Environments are fixed and identified by their code (DEV, QA or PROD); they can only be viewed and edited.
 export const environmentPaths = {

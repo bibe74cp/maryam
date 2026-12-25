@@ -7,6 +7,10 @@ import { registerConnectionTestRoutes } from './connection-test-routes.js';
 import { createConnectionTester, type ConnectionTester } from './connection-test/tester.js';
 import type { DatabaseCheck } from './database.js';
 import { PendingTestResults } from './pending-test-results.js';
+import { registerSchemaDiscoveryRoutes } from './schema-discovery-routes.js';
+import { createSchemaDiscoverer } from './schema-discovery/discoverer.js';
+import type { SchemaDiscoverer } from './schema-discovery/types.js';
+import type { SchemaMetadataStore } from './schema-metadata.js';
 
 export interface AppOptions {
   checkDatabase: DatabaseCheck;
@@ -15,6 +19,8 @@ export interface AppOptions {
   // Opens real connections to client databases; tests pass a fake.
   connectionTester?: ConnectionTester;
   pendingTestResults?: PendingTestResults;
+  schemaMetadataStore?: SchemaMetadataStore;
+  schemaDiscoverer?: SchemaDiscoverer;
   // How long the database may take to answer before it counts as down.
   databaseTimeoutMs?: number;
   // Lifetime of a session in hours; see config.ts. Defaults to 8.
@@ -43,6 +49,8 @@ export function buildApp({
   logger = true,
   connectionTester = createConnectionTester(),
   pendingTestResults = new PendingTestResults(),
+  schemaMetadataStore,
+  schemaDiscoverer = createSchemaDiscoverer(),
 }: AppOptions) {
   const app = Fastify({ logger });
 
@@ -73,6 +81,13 @@ export function buildApp({
   registerAuth(app, { store: authStore, sessionTtlHours });
   registerConfigurationRoutes(app, configurationStore, { pendingTestResults });
   registerConnectionTestRoutes(app, { store: configurationStore, tester: connectionTester, pendingTestResults });
+  if (schemaMetadataStore) {
+    registerSchemaDiscoveryRoutes(app, {
+      store: configurationStore,
+      metadataStore: schemaMetadataStore,
+      discoverer: schemaDiscoverer,
+    });
+  }
 
   // 200 when the service and the database are up, 503 when the database does not answer.
   // The reason goes to the server log only: the body never carries credentials or connection details.

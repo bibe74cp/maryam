@@ -144,7 +144,7 @@ The theme cookie is read by the frontend only: the middleware still forwards jus
 
 ## The configuration pages
 
-Every list, detail, create, edit and delete-confirmation page sits under the protected layout, so it needs a session and shows the navigation, the signed-in username and the sign-out button. Pages handle submissions themselves in the frontend (there is no browser-side script): a form posts to its own address, the page calls the backend API forwarding only the session cookie, and on success answers `303` to the saved record (or to the list after a deletion). When the backend refuses a submission, the page is rendered again with the backend's message in a `role="alert"` box and the entered values still in the fields. When a session is rejected the visitor is sent to the login page; a not-found backend answer is shown as a "not found" page (`404`) with a link back to the list.
+Every list, detail, create, edit and delete-confirmation page sits under the protected layout, so it needs a session and shows the navigation, the signed-in username and the sign-out button. Pages handle submissions themselves in the frontend: a form posts to its own address, the page calls the backend API forwarding only the session cookie, and on success answers `303` to the saved record (or to the list after a deletion). When the backend refuses a submission, the page is rendered again with the backend's message in a `role="alert"` box and the entered values still in the fields. The table browser also uses a small browser-side script to reset local selections when the Source changes; it does not call the backend directly. When a session is rejected the visitor is sent to the login page; a not-found backend answer is shown as a "not found" page (`404`) with a link back to the list.
 
 | Record | List | Create | Detail | Edit | Delete confirmation |
 | --- | --- | --- | --- | --- | --- |
@@ -153,6 +153,8 @@ Every list, detail, create, edit and delete-confirmation page sits under the pro
 | Client database | `/client-databases` | `/client-databases/new` | `/client-databases/:databaseId` | `/client-databases/:databaseId/edit` | `/client-databases/:databaseId/delete` |
 | Connection | `/connections` | `/connections/new` (a four-step wizard) | `/connections/:connectionId` (with "Test connection") | `/connections/:connectionId/edit` | `/connections/:connectionId/delete` |
 | Environment | `/environments` | — | `/environments/:code` | `/environments/:code/edit` | — |
+
+SQL Server and PostgreSQL connection details also link to `/connections/:connectionId/tables`. That page has separate Browse and Save / Sync submissions: it groups visible tables by schema, shows columns on expansion, and lets a user select a compatible Source or name a new one. Existing matches are checked for the selected Source; changing Sources resets the checks to that Source's matches. New tables default to `COMMON` and can use `ENVIRONMENT`; a registered table's scope is shown and retained. Saving re-reads the selected tables with newly entered credentials; it never sends the saved connection's latest-test action.
 
 A server is identified by the client it belongs to, so its detail, edit and delete addresses carry the `clientId`; a connection or client database carries its own identifier; an environment carries its fixed code (`DEV`, `QA` or `PROD`). Every list shows the stored records with their identifying fields and a link to each detail page; the lists that allow creation offer a **New** link. Records of a kind that has none yet show a short "no records yet" message and still offer the create link.
 
@@ -224,6 +226,9 @@ Clients, servers, client databases, connections and environments are read and wr
 | `DELETE /api/connections/:connectionId` | Removes a connection that no source uses; answers `200` with `{"ok":true}`. |
 | `POST /api/connections/test` | Tests connection values that have not been saved. See [Testing connections](#testing-connections). |
 | `POST /api/connections/:connectionId/test` | Tests a saved connection and stores the outcome as its `lastTest`. See [Testing connections](#testing-connections). |
+| `GET /api/connections/:connectionId/sources` | Lists compatible Sources and their registered tables/scopes for schema browsing. See [Discovering and synchronizing tables](#discovering-and-synchronizing-tables). |
+| `POST /api/connections/:connectionId/schema` | Discovers visible tables and columns using credentials supplied for this request. See [Discovering and synchronizing tables](#discovering-and-synchronizing-tables). |
+| `POST /api/connections/:connectionId/schema/sync` | Re-discovers selected tables and atomically adds or updates warehouse metadata. See [Discovering and synchronizing tables](#discovering-and-synchronizing-tables). |
 | `GET /api/environments` | Lists the environments in sort order: `environmentCode`, `environmentName`, `sortOrder`. |
 | `GET /api/environments/:code` | Returns one environment by code (`DEV`, `QA` or `PROD`). |
 | `PUT /api/environments/:code` | Changes an environment's display name and sort order. Body: `environmentName`, `sortOrder`. |
@@ -291,6 +296,26 @@ curl.exe -s -b cookies.txt -H "Content-Type: application/json" -d '{"clientCode"
 # {"outcome":{"succeeded":false,"category":"LoginFailed","message":"The server refused the login for user 'crm_reader'."},"testedTs":"2026-12-21T10:11:12.678Z"}
 curl.exe -s -b cookies.txt -H "Content-Type: application/json" -d '{"password":"the password"}' http://127.0.0.1:3000/api/connections/3/test
 ```
+
+### Discovering and synchronizing tables
+
+All three endpoints require a signed-in session and a saved connection. A missing connection answers `404` with code `51904`; an unauthenticated request answers `401`. Discovery and synchronization connect from the backend to the connection's effective database and read only visible user base tables and columns. Views and system tables are excluded. An empty `tables` array is a successful empty catalog; visibility depends on the supplied account and does not imply that inaccessible tables do not exist.
+
+The connection detail page offers **Browse tables** for supported engines. Browse uses credentials for one read-only discovery request and displays the resolved database and schema groups. Checkboxes identify tables by the `(schemaName, tableName)` pair, so same-named tables in different schemas remain independent. Choosing a Source initially checks its discovered matches; changing the Source rebuilds the selection without saving anything. Each new selected table starts at `COMMON`; existing matches retain their stored scope.
+
+| Endpoint | Request body | Successful response |
+| --- | --- | --- |
+| `GET /api/connections/:connectionId/sources` | None. | An array of compatible Sources: `sourceId`, `sourceName`, `sourceType`, `connectionId`, and `tables` (`schemaName`, `tableName`, `landingScope`). Only Sources belonging to the connection and client with a matching engine type are listed. |
+| `POST /api/connections/:connectionId/schema` | The credential fields below. | `200` with `connectionFingerprint`, resolved `databaseName`, and `tables`: each has `schemaName`, `tableName`, and `columns` (`columnName`, native `dataType`, `isNullable`, `ordinalPosition`, `isPrimaryKey`). |
+| `POST /api/connections/:connectionId/schema/sync` | `connectionFingerprint`, the browsed `databaseName`, exactly one of `sourceId` or `newSourceName`, a non-empty `tables` array of `{ "schemaName", "tableName", "landingScope" }`, and the credential fields below. `landingScope` is `COMMON` or `ENVIRONMENT`. Do not send column definitions; the backend ignores them and uses its fresh discovery result. | `200` with `sourceId`, `tablesAdded`, `tablesUpdated`, `columnsAdded` and `columnsUpdated`. Counts report actual inserts or changed definitions; an identical repeat returns zero changes. |
+
+For `Secret` authentication, send `password`. For SQL Server `Integrated` authentication, send `domain`, `windowsUserName` and `password`. These credentials are required separately for discovery and synchronization; they are used only for that request, never persisted, logged, returned or refilled into a form. `ManagedIdentity` is not supported for schema discovery and is rejected without attempting a connection.
+
+Synchronization is explicit and additive-only. Before writing, it checks the connection fingerprint and effective database, re-reads the selected tables and their columns with the fresh credentials, and rejects any selected table no longer visible. A stale connection or database requires browsing again. Existing table/column metadata absent from discovery is retained, and existing landing scopes and manually selected key flags are preserved; nothing is deleted or disabled. Conflicts with retained metadata or invalid selections reject the whole atomic synchronization.
+
+The browser submits a separate fresh credential for synchronization. Its password fields and Windows account fields are never filled back after either request. Save / Sync is disabled until a Source target and at least one table are selected; an empty catalog has an explicit empty state. A successful zero-count result says no metadata changes were needed. A non-stale failure keeps the non-secret browse and selection state available for retry, while credential fields remain blank; stale connection/database/table errors require another Browse.
+
+Validation errors answer `400` as `{"error":"...","code":"..."}`. The route-specific codes include `51043` for a client-wide Source-name collision, `51090` for an empty selection, `51091` for a stale connection fingerprint, `51092` for an invalid Source choice, `51093` for a malformed/duplicate table or invalid scope, `51097` for a changed effective database, `51098` for a selected table no longer visible, and `51099` for unsupported Managed Identity. SQL procedure validation/conflict errors also answer `400` with their procedure code/message. External connection, permission, query and timeout failures answer `502` with `{"error":"<sanitized message>","category":"<category>"}`. No partial result is presented as success, and synchronization does not change the connection's latest test result.
 
 ### Error contract
 
@@ -370,6 +395,23 @@ docker-compose run --rm --no-deps backend npm run typecheck  # backend type chec
 docker-compose run --rm --no-deps frontend npm test          # frontend tests
 docker-compose run --rm --no-deps frontend npm run check     # frontend type check
 ```
+
+### Opt-in real-engine schema discovery tests
+
+The schema discovery integration test is skipped during the normal backend test run. To opt in, start only the disposable SQL Server and PostgreSQL services from the `test` profile, then run the integration file from the backend container:
+
+```powershell
+docker-compose --profile test up -d sqlserver-test postgres-test
+docker-compose run --rm --no-deps `
+  -e SCHEMA_DISCOVERY_TARGETS=1 `
+  -e POSTGRES_TEST_PASSWORD=Maryam-Dev-Postgres-1 `
+  backend npx tsx --test src/schema-discovery/integration.test.ts
+docker-compose --profile test stop sqlserver-test postgres-test
+```
+
+The SQL Server password is inherited from `MSSQL_SA_PASSWORD` through the backend's `DB_PASSWORD`; the PostgreSQL test password must match `POSTGRES_TEST_PASSWORD` in `.env` (replace the example value in the command if customized). The test targets are fixed to `sqlserver-test` and `postgres-test` on the isolated Compose network; do not redirect these tests to a shared development or production server. Both services have no published ports or persistent data volumes.
+
+With their administrative test accounts, the tests create a uniquely named disposable database on each engine, add a restricted login/role and visible and hidden fixtures, then drop the database and login/role. They verify qualified table identity, primary-key membership, native type details, ordinal gaps after a dropped column, and that inaccessible tables and views are not returned. SQL Server needs `CREATE DATABASE`, `CREATE LOGIN` and database user/object-grant permissions; PostgreSQL needs `CREATEDB`, `CREATEROLE` and grant permissions. The fixture databases are isolated from Maryam's metadata database and contain no application data.
 
 ### Packages
 

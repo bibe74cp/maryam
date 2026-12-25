@@ -24,6 +24,8 @@ import type {
 import type { ConnectionTester } from '../connection-test/tester.js';
 import type { TestOutcome } from '../connection-test/types.js';
 import type { PendingTestResults } from '../pending-test-results.js';
+import type { SchemaDiscoverer } from '../schema-discovery/types.js';
+import type { SchemaMetadataStore } from '../schema-metadata.js';
 import { SESSION_COOKIE_NAME } from '../session.js';
 
 // A procedure error as mssql presents it: the THROW number and the THROW message.
@@ -485,9 +487,14 @@ export interface TestAppOptions {
   logger?: FastifyServerOptions['logger'];
   connectionTester?: ConnectionTester;
   pendingTestResults?: PendingTestResults;
+  schemaMetadataStore?: SchemaMetadataStore;
+  schemaDiscoverer?: SchemaDiscoverer;
 }
 
-export function appWith(store: ConfigurationStore, { logger = false, connectionTester = unreachableTester, pendingTestResults }: TestAppOptions = {}) {
+export function appWith(
+  store: ConfigurationStore,
+  { logger = false, connectionTester = unreachableTester, pendingTestResults, schemaMetadataStore, schemaDiscoverer }: TestAppOptions = {},
+) {
   return buildApp({
     checkDatabase: async () => {},
     authStore: signedInAuthStore,
@@ -495,6 +502,8 @@ export function appWith(store: ConfigurationStore, { logger = false, connectionT
     logger,
     connectionTester,
     ...(pendingTestResults ? { pendingTestResults } : {}),
+    ...(schemaMetadataStore ? { schemaMetadataStore } : {}),
+    ...(schemaDiscoverer ? { schemaDiscoverer } : {}),
   });
 }
 

@@ -37,6 +37,46 @@ EXEC meta.AddSourceColumn @ClientCode = 'ACME', @SourceName = N'CRM', @SchemaNam
      @ColumnName = N'Amount', @DataType = N'int', @IsNullable = 0, @OrdinalPosition = 2;
 ```
 
+## Synchronizing discovered tables
+
+`meta.SyncSourceTables` atomically creates a Source when requested and adds or refreshes only the selected tables and discovered columns. Pass the saved connection ID and its expected connection fields (`ConnectionName`, `DatabaseEngine`, `ServerName`, `Port`, `DatabaseName`, `AuthenticationMethod`, `LoginName`, `CredentialRef`, `RequiresEncryption` and `AllowUntrustedCertificate`). The procedure revalidates those fields before writing. Supply either `@ExistingSourceId` or `@NewSourceName`, not both.
+
+The signed-in web application offers this operation from a saved SQL Server or PostgreSQL connection's **Browse tables** page. Browsing is read-only and lists only tables visible to the fresh request credentials. Save / Sync performs another discovery with separately entered credentials and submits the current definitions; browser-submitted column definitions are never used. New selected tables default to `COMMON` and may use `ENVIRONMENT`; a table already registered to the chosen Source retains its scope. See [the web application API and browser flow](web-application.md#discovering-and-synchronizing-tables).
+
+`@TablesJson` is a non-empty JSON array. Each selected table contains its schema-qualified identity, landing scope for a new table, and all its discovered columns:
+
+```json
+[
+  {
+    "schemaName": "sales",
+    "tableName": "Orders",
+    "landingScope": "COMMON",
+    "columns": [
+      {
+        "columnName": "OrderId",
+        "dataType": "bigint",
+        "isNullable": false,
+        "ordinalPosition": 1,
+        "isPrimaryKey": true
+      },
+      {
+        "columnName": "Amount",
+        "dataType": "decimal(18,2)",
+        "isNullable": true,
+        "ordinalPosition": 2,
+        "isPrimaryKey": false
+      }
+    ]
+  }
+]
+```
+
+For new tables, `landingScope` must be `COMMON` or `ENVIRONMENT`. An existing table keeps its current scope. New columns initialize `IsKey` from `isPrimaryKey`; existing columns keep their manually maintained `IsKey` value. Matching columns refresh only data type, nullability and ordinal position when those values change, retaining row identifiers and temporal history. Unchanged definitions do not create history.
+
+The procedure never deletes or disables unchecked tables, tables or columns absent from discovery, or old names after an upstream rename. Unchecking a table in the browser only excludes it from that request; it does not remove existing metadata. An absent retained column can therefore block an incoming column that needs its ordinal position. A refresh also fails if a manually marked key is now nullable, or if identifiers are too long or collide under the Maryam metadata collation. Resolve these conflicts deliberately in the existing metadata before retrying; synchronization does not truncate names, clear key flags or remove retained columns. All selected changes and optional Source creation commit together or roll back together.
+
+The output parameters return `@SourceId` and the logical counts `@TablesAdded`, `@TablesUpdated`, `@ColumnsAdded` and `@ColumnsUpdated`. A repeated identical synchronization reports zero changes.
+
 ## Changing it
 
 `Update` procedures change only what you pass; a parameter left out keeps its current value.

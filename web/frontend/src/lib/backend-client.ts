@@ -5,9 +5,13 @@ import type {
   ClientDatabaseInput,
   ClientDatabaseRecord,
   ClientInput,
+  ConnectionSourceRecord,
   ConnectionChange,
   ConnectionInput,
   ConnectionRecord,
+  SchemaDiscoveryResponse,
+  SchemaSyncRequest,
+  SchemaSyncResult,
   EnvironmentChange,
   EnvironmentRecord,
   ServerChange,
@@ -64,6 +68,12 @@ export interface BackendClient {
   testUnsavedConnection(input: ConnectionInput, credential: TestCredentialFields): Promise<ApiResult<UnsavedTestResult>>;
   // Tests a saved connection; the backend stores the outcome as its latest test.
   testSavedConnection(connectionId: number, credential: TestCredentialFields): Promise<ApiResult<SavedTestResult>>;
+  listConnectionSources(connectionId: number): Promise<ApiResult<ConnectionSourceRecord[]>>;
+  discoverConnectionSchema(
+    connectionId: number,
+    credential: TestCredentialFields,
+  ): Promise<ApiResult<SchemaDiscoveryResponse>>;
+  syncConnectionSchema(connectionId: number, input: SchemaSyncRequest): Promise<ApiResult<SchemaSyncResult>>;
 
   listEnvironments(): Promise<ApiResult<EnvironmentRecord[]>>;
   getEnvironment(environmentCode: string): Promise<ApiResult<EnvironmentRecord>>;
@@ -74,6 +84,8 @@ export interface BackendClient {
 // nothing else; the browser never calls the backend directly.
 // A connection test may take up to 25 seconds in the backend before it answers Timeout itself.
 export const CONNECTION_TEST_TIMEOUT_MS = 35_000;
+export const SCHEMA_DISCOVERY_TIMEOUT_MS = 35_000;
+export const SCHEMA_SYNC_TIMEOUT_MS = 45_000;
 
 export function createBackendClient(
   baseUrl: string,
@@ -179,6 +191,22 @@ export function createBackendClient(
       request<UnsavedTestResult>('POST', '/api/connections/test', { ...input, ...credential }, CONNECTION_TEST_TIMEOUT_MS),
     testSavedConnection: (connectionId, credential) =>
       request<SavedTestResult>('POST', `/api/connections/${connectionId}/test`, { ...credential }, CONNECTION_TEST_TIMEOUT_MS),
+    listConnectionSources: (connectionId) =>
+      request<ConnectionSourceRecord[]>('GET', `/api/connections/${connectionId}/sources`),
+    discoverConnectionSchema: (connectionId, credential) =>
+      request<SchemaDiscoveryResponse>(
+        'POST',
+        `/api/connections/${connectionId}/schema`,
+        { ...credential },
+        SCHEMA_DISCOVERY_TIMEOUT_MS,
+      ),
+    syncConnectionSchema: (connectionId, input) =>
+      request<SchemaSyncResult>(
+        'POST',
+        `/api/connections/${connectionId}/schema/sync`,
+        input,
+        SCHEMA_SYNC_TIMEOUT_MS,
+      ),
 
     listEnvironments: () => request<EnvironmentRecord[]>('GET', '/api/environments'),
     getEnvironment: (environmentCode) =>

@@ -1,0 +1,529 @@
+---
+import AppLayout from '../../../layouts/AppLayout.astro';
+import FormError from '../../../components/FormError.astro';
+import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import PasswordField from '../../../components/PasswordField.astro';
+import TextField from '../../../components/TextField.astro';
+import { isUnauthorized } from '../../../lib/api-error.ts';
+import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
+import type {
+  ConnectionRecord,
+  ConnectionSourceRecord,
+  DiscoveredTable,
+  LandingScope,
+  SchemaDiscoveryResponse,
+  SchemaSyncRequest,
+  SchemaSyncResult,
+} from '../../../lib/configuration.ts';
+import { credentialFieldsFor, testCredentialFromRequest } from '../../../lib/connection-wizard.ts';
+import { fieldText } from '../../../lib/forms.ts';
+import { loginLocation } from '../../../lib/next-path.ts';
+import { connectionPaths, parseId } from '../../../lib/records.ts';
+import {
+  landingScopeForSelection,
+  landingScopeForSchemaTable,
+  parseSchemaDiscoveryState,
+  parseSelectedSchemaTables,
+  schemaTableIdentity,
+  schemaTableScopeFieldName,
+  selectedSchemaTablesForSource,
+  supportsSchemaDiscoveryAuthentication,
+} from '../../../lib/schema-browser.ts';
+
+const connectionId = parseId(Astro.params.connectionId);
+const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('cookie'));
+let record: ConnectionRecord | undefined;
+let error: string | undefined;
+let missing = connectionId === undefined;
+let discovery: SchemaDiscoveryResponse | undefined;
+let sources: ConnectionSourceRecord[] = [];
+let sourcesLoaded = false;
+let selectedSourceId = '';
+let newSourceName = '';
+let selectedTableKeys = new Set<string>();
+let selectedScopes = new Map<string, LandingScope>();
+let selectionWasSubmitted = false;
+let syncResult: SchemaSyncResult | undefined;
+let browseAgain = false;
+
+if (connectionId !== undefined) {
+  const connectionResult = await client.getConnection(connectionId);
+  if (connectionResult.ok) record = connectionResult.value;
+  else if (isUnauthorized(connectionResult.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else if (connectionResult.error.status === 404) missing = true;
+  else error = connectionResult.error.message;
+}
+
+if (record && Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const intent = fieldText(form, 'intent');
+
+  if (record.authenticationMethod === 'ManagedIdentity') {
+    error = 'Managed identity connections cannot browse their schema yet.';
+  } else if (intent === 'browse') {
+    const credential = testCredentialFromRequest(form, record.authenticationMethod);
+    const result = await client.discoverConnectionSchema(record.connectionId, credential);
+    if (result.ok) discovery = result.value;
+    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+    else if (result.error.status === 404) missing = true;
+    else error = result.error.message;
+  } else if (intent === 'sync') {
+    discovery = parseSchemaDiscoveryState(fieldText(form, 'discoveryState'));
+    selectedSourceId = fieldText(form, 'sourceId');
+    newSourceName = fieldText(form, 'newSourceName');
+    if (!discovery) {
+      error = 'The browse results are missing or invalid. Browse tables again before synchronizing.';
+      browseAgain = true;
+    } else {
+      const selectedTables = parseSelectedSchemaTables(form.getAll('selectedTable'), discovery.tables);
+      if (!selectedTables) {
+        error = 'The selected tables are invalid. Browse tables again before synchronizing.';
+        browseAgain = true;
+      } else {
+        selectionWasSubmitted = true;
+        selectedTableKeys = new Set(
+          selectedTables.map((table) => schemaTableIdentity(table.schemaName, table.tableName)),
+        );
+        for (const table of selectedTables) {
+          const rawScope = fieldText(form, schemaTableScopeFieldName(table.schemaName, table.tableName));
+          if (rawScope !== 'COMMON' && rawScope !== 'ENVIRONMENT') {
+            error = `Landing scope for ${table.schemaName}.${table.tableName} is invalid. Choose COMMON or ENVIRONMENT.`;
+            break;
+          }
+          selectedScopes.set(schemaTableIdentity(table.schemaName, table.tableName), rawScope);
+        }
+        if (!error && selectedTables.length === 0) {
+          error = 'Choose at least one table to synchronize.';
+        } else if (!error) {
+          const sourceId = selectedSourceId === '' ? undefined : Number(selectedSourceId);
+          const validSourceId = sourceId === undefined || (Number.isSafeInteger(sourceId) && sourceId > 0);
+          const trimmedSourceName = newSourceName.trim();
+          if (
+            !validSourceId ||
+            (sourceId !== undefined && trimmedSourceName !== '') ||
+            (sourceId === undefined && trimmedSourceName === '')
+          ) {
+            error = 'Choose an existing Source or enter a name for a new Source.';
+          } else {
+            const credential = testCredentialFromRequest(form, record.authenticationMethod);
+            const input: SchemaSyncRequest = {
+              connectionFingerprint: discovery.connectionFingerprint,
+              databaseName: discovery.databaseName,
+              tables: selectedTables.map((table) => ({
+                ...table,
+                landingScope: selectedScopes.get(schemaTableIdentity(table.schemaName, table.tableName)) ?? 'COMMON',
+              })),
+              ...credential,
+              ...(sourceId === undefined ? { newSourceName: trimmedSourceName } : { sourceId }),
+            };
+            const result = await client.syncConnectionSchema(record.connectionId, input);
+            if (result.ok) {
+              syncResult = result.value;
+              selectedSourceId = String(result.value.sourceId);
+              newSourceName = '';
+            } else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+            else if (result.error.status === 404) missing = true;
+            else {
+              error = result.error.message;
+              browseAgain = result.error.code === '51091' || result.error.code === '51097' || result.error.code === '51098';
+            }
+          }
+        }
+      }
+    }
+  } else {
+    error = 'Choose Browse tables or Save / Sync.';
+  }
+}
+
+if (record && discovery && !missing) {
+  const sourceResult = await client.listConnectionSources(record.connectionId);
+  if (sourceResult.ok) {
+    sources = sourceResult.value;
+    sourcesLoaded = true;
+  } else if (isUnauthorized(sourceResult.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else if (sourceResult.error.status === 404) missing = true;
+  else error ??= sourceResult.error.message;
+}
+
+if (missing) Astro.response.status = 404;
+const credentialFields = record ? credentialFieldsFor(record.authenticationMethod) : [];
+const canBrowse = Boolean(record && ['SQL Server', 'PostgreSQL'].includes(record.databaseEngine));
+const canAuthenticate = Boolean(record && supportsSchemaDiscoveryAuthentication(record.authenticationMethod));
+const notFound = missing || (record === undefined && error === undefined);
+const currentSource = sources.find((source) => String(source.sourceId) === selectedSourceId);
+const schemaGroups = new Map<string, DiscoveredTable[]>();
+for (const table of discovery?.tables ?? []) {
+  const group = schemaGroups.get(table.schemaName) ?? [];
+  group.push(table);
+  schemaGroups.set(table.schemaName, group);
+}
+if (discovery && !selectionWasSubmitted && selectedSourceId !== '') {
+  const selectedSource = sources.find((source) => String(source.sourceId) === selectedSourceId);
+  selectedTableKeys = selectedSchemaTablesForSource(discovery.tables, selectedSource);
+}
+if (discovery && selectedSourceId !== '') {
+  const selectedSource = sources.find((source) => String(source.sourceId) === selectedSourceId);
+  for (const table of discovery.tables) {
+    const scope = landingScopeForSchemaTable(table.schemaName, table.tableName, selectedSource);
+    if (scope) selectedScopes.set(schemaTableIdentity(table.schemaName, table.tableName), scope);
+  }
+}
+---
+
+<AppLayout title={record ? `Browse tables · ${record.connectionName} · Maryam` : 'Connection not found · Maryam'}>
+  {notFound && <NotFoundPanel what="Connection" backHref={connectionPaths.list} backLabel="Back to connections" />}
+  <FormError message={error} />
+  {
+    record && !missing && (
+      <section data-schema-browser data-connection-id={record.connectionId}>
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p class="text-sm text-muted">Connection · {record.connectionName}</p>
+            <h1 class="mt-1 text-2xl font-semibold tracking-tight">Browse tables</h1>
+          </div>
+          <a
+            href={connectionPaths.detail(record.connectionId)}
+            class="rounded-lg border border-edge bg-surface px-4 py-2 text-sm font-medium text-body shadow-sm hover:bg-surface-2"
+          >
+            Back to connection
+          </a>
+        </div>
+
+        {!canBrowse && <FormError message={`Schema browsing is not available for ${record.databaseEngine}.`} />}
+        {record.authenticationMethod === 'ManagedIdentity' && (
+          <p class="mt-5 rounded-lg border border-edge bg-surface px-4 py-3 text-sm text-body" data-unsupported-auth>
+            Managed identity connections cannot browse their schema yet. No connection was attempted.
+          </p>
+        )}
+
+        {
+          canBrowse && canAuthenticate && (
+            <>
+              <p class="mt-4 text-sm text-muted">
+                Browse reads only tables and columns visible to the supplied account in the connection&apos;s effective
+                database. Discovery and Save / Sync are separate operations; credentials are requested afresh and are
+                never saved.
+              </p>
+              <form method="post" action={connectionPaths.tables(record.connectionId)} class="mt-5 space-y-4" data-discovery-form>
+                <input type="hidden" name="intent" value="browse" />
+                {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
+                {credentialFields.includes('windowsUserName') && (
+                  <TextField name="windowsUserName" label="Windows user name" autocomplete="off" required />
+                )}
+                {credentialFields.includes('password') && <PasswordField name="password" label="Password" required />}
+                <button
+                  type="submit"
+                  class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Browse tables
+                </button>
+              </form>
+            </>
+          )
+        }
+
+        {
+          discovery && sourcesLoaded && (
+            <section class="mt-8" data-discovery-results>
+              <h2 class="text-lg font-semibold tracking-tight">Discovered schema</h2>
+              <p class="mt-2 text-sm text-body">Effective database: <strong>{discovery.databaseName}</strong></p>
+              <p class="mt-1 text-sm text-muted">
+                Only tables visible to this account are shown. Tables that are not visible may still exist.
+              </p>
+              {syncResult && (
+                <p class="mt-4 rounded-lg border border-edge bg-surface px-4 py-3 text-sm text-body" role="status" data-sync-result>
+                  {syncResult.tablesAdded + syncResult.tablesUpdated + syncResult.columnsAdded + syncResult.columnsUpdated === 0
+                    ? 'No metadata changes were needed.'
+                    : 'Synchronization completed.'}{' '}
+                  Source {syncResult.sourceId}: {syncResult.tablesAdded} tables added, {syncResult.tablesUpdated}{' '}
+                  tables changed, {syncResult.columnsAdded} columns added and {syncResult.columnsUpdated} columns changed.
+                </p>
+              )}
+              {browseAgain && (
+                <p class="mt-4 rounded-lg border border-edge bg-surface px-4 py-3 text-sm text-body" role="status">
+                  Browse tables again before retrying this synchronization.
+                </p>
+              )}
+              {
+                discovery.tables.length === 0 ? (
+                  <p class="mt-5 rounded-lg border border-edge bg-surface px-4 py-3 text-sm text-body" data-empty-schema>
+                    No user tables are visible to this account in this database.
+                  </p>
+                ) : browseAgain ? (
+                  <p class="mt-5 text-sm text-muted">Browse again to load a current selection before saving.</p>
+                ) : (
+                  <form
+                    method="post"
+                    action={connectionPaths.tables(record.connectionId)}
+                    class="mt-6 space-y-6"
+                    data-schema-sync-form
+                  >
+                    <input type="hidden" name="intent" value="sync" />
+                    <input type="hidden" name="discoveryState" value={JSON.stringify(discovery)} />
+                    <div>
+                      <label for="sourceId" class="block text-sm font-medium text-body">Source</label>
+                      <select
+                        id="sourceId"
+                        name="sourceId"
+                        class="mt-1 w-full rounded-lg border border-edge bg-surface px-3 py-2 shadow-sm focus:border-brand focus:outline-none"
+                        data-source-selector
+                      >
+                        <option value="" selected={selectedSourceId === ''} data-tables="[]">Create a new Source</option>
+                        {sources.map((source) => (
+                          <option
+                            value={source.sourceId}
+                            selected={String(source.sourceId) === selectedSourceId}
+                            data-tables={JSON.stringify(source.tables)}
+                          >
+                            {source.sourceName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div data-new-source-fields hidden={selectedSourceId !== ''}>
+                      <TextField
+                        name="newSourceName"
+                        label="New Source name"
+                        value={newSourceName}
+                        required={selectedSourceId === ''}
+                        autocomplete="off"
+                      />
+                    </div>
+                    <div class="space-y-6">
+                      {
+                        [...schemaGroups.entries()].map(([schemaName, schemaTables], schemaIndex) => (
+                          <section class="rounded-xl border border-edge bg-surface p-4 shadow-sm" data-schema-group={schemaName}>
+                            <h3 class="text-base font-semibold">{schemaName}</h3>
+                            <ul class="mt-3 space-y-3">
+                              {schemaTables.map((table, index) => {
+                                const identity = schemaTableIdentity(table.schemaName, table.tableName);
+                                const checkboxId = `schema-table-${schemaIndex}-${index}`;
+                                const scopeState = landingScopeForSelection(
+                                  table.schemaName,
+                                  table.tableName,
+                                  currentSource,
+                                  selectedScopes.get(identity),
+                                );
+                                const { scope, retained } = scopeState;
+                                const scopeFieldName = schemaTableScopeFieldName(table.schemaName, table.tableName);
+                                return (
+                                  <li class="rounded-lg border border-edge p-3" data-schema-table={identity}>
+                                    <div class="flex items-start gap-3">
+                                      <input
+                                        id={checkboxId}
+                                        type="checkbox"
+                                        name="selectedTable"
+                                        value={identity}
+                                        checked={selectedTableKeys.has(identity)}
+                                        data-table-checkbox
+                                        data-schema-name={table.schemaName}
+                                        data-table-name={table.tableName}
+                                        class="mt-1 h-4 w-4 rounded border-edge text-brand focus:ring-brand"
+                                      />
+                                      <div class="min-w-0 flex-1">
+                                        <label for={checkboxId} class="font-medium text-body">
+                                          {table.schemaName}.{table.tableName}
+                                        </label>
+                                        <div class="mt-3 max-w-sm" data-table-scope={identity}>
+                                          <label
+                                            for={`scope-${schemaIndex}-${index}`}
+                                            class="block text-sm font-medium text-body"
+                                          >
+                                            Landing scope
+                                          </label>
+                                          <select
+                                            id={`scope-${schemaIndex}-${index}`}
+                                            value={scope}
+                                            disabled={retained}
+                                            data-scope-selector
+                                            data-identity={identity}
+                                            class="mt-1 w-full rounded-lg border border-edge bg-surface px-3 py-2 text-sm shadow-sm focus:border-brand focus:outline-none disabled:text-muted"
+                                          >
+                                            <option value="COMMON">COMMON</option>
+                                            <option value="ENVIRONMENT">ENVIRONMENT</option>
+                                          </select>
+                                          <input
+                                            type="hidden"
+                                            name={scopeFieldName}
+                                            value={scope}
+                                            data-scope-value
+                                          />
+                                          <p class="mt-1 text-xs text-muted" data-retained-scope hidden={!retained}>
+                                            Existing tables retain their {scope} scope.
+                                          </p>
+                                        </div>
+                                        <details class="mt-2">
+                                          <summary class="cursor-pointer text-sm text-muted">
+                                            Columns ({table.columns.length})
+                                          </summary>
+                                          <div class="mt-2 overflow-x-auto">
+                                            <table class="w-full text-left text-sm">
+                                              <thead>
+                                                <tr class="border-b border-edge text-muted">
+                                                  <th scope="col" class="py-2 pr-4">Column</th>
+                                                  <th scope="col" class="py-2 pr-4">Type</th>
+                                                  <th scope="col" class="py-2 pr-4">Nullable</th>
+                                                  <th scope="col" class="py-2 pr-4">Ordinal</th>
+                                                  <th scope="col" class="py-2">Primary key</th>
+                                                </tr>
+                                              </thead>
+                                              <tbody>
+                                                {table.columns.map((column) => (
+                                                  <tr class="border-b border-edge last:border-0">
+                                                    <td class="py-2 pr-4">{column.columnName}</td>
+                                                    <td class="py-2 pr-4">{column.dataType}</td>
+                                                    <td class="py-2 pr-4">{column.isNullable ? 'Yes' : 'No'}</td>
+                                                    <td class="py-2 pr-4">{column.ordinalPosition}</td>
+                                                    <td class="py-2">{column.isPrimaryKey ? 'Yes' : 'No'}</td>
+                                                  </tr>
+                                                ))}
+                                              </tbody>
+                                            </table>
+                                          </div>
+                                        </details>
+                                      </div>
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        ))
+                      }
+                    </div>
+                    <div class="space-y-4 border-t border-edge pt-5">
+                      <p class="text-sm text-muted">
+                        Save / Sync re-reads checked tables using the credentials below. Unchecked or absent metadata is
+                        retained; nothing is deleted.
+                      </p>
+                      {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
+                      {credentialFields.includes('windowsUserName') && (
+                        <TextField name="windowsUserName" label="Windows user name" autocomplete="off" required />
+                      )}
+                      {credentialFields.includes('password') && <PasswordField name="password" label="Password" required />}
+                      <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
+                        Save / Sync
+                      </button>
+                    </div>
+                  </form>
+                )
+              }
+            </section>
+          )
+        }
+      </section>
+    )
+  }
+</AppLayout>
+
+<script>
+  import { schemaTableIdentity, selectedSchemaTablesForSource } from '../../../lib/schema-browser.ts';
+
+  const form = document.querySelector<HTMLFormElement>('[data-schema-sync-form]');
+  const sourceSelector = form?.querySelector<HTMLSelectElement>('[data-source-selector]');
+  const newSourceFields = form?.querySelector<HTMLElement>('[data-new-source-fields]');
+  const newSourceName = form?.querySelector<HTMLInputElement>('[name="newSourceName"]');
+  const syncButton = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  const checkboxes = Array.from(form?.querySelectorAll<HTMLInputElement>('[data-table-checkbox]') ?? []);
+  const scopeSelectors = Array.from(form?.querySelectorAll<HTMLSelectElement>('[data-scope-selector]') ?? []);
+  const discoveredTables = checkboxes.map((checkbox) => ({
+    schemaName: checkbox.dataset.schemaName ?? '',
+    tableName: checkbox.dataset.tableName ?? '',
+    columns: [],
+  }));
+
+  function resetSelection(): void {
+    if (!sourceSelector) return;
+    const selectedOption = sourceSelector.selectedOptions[0];
+    let sourceTables: Array<{ schemaName: string; tableName: string }> = [];
+    try {
+      const parsed: unknown = JSON.parse(selectedOption?.dataset.tables ?? '[]');
+      if (Array.isArray(parsed)) {
+        sourceTables = parsed.filter(
+          (entry): entry is { schemaName: string; tableName: string } =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.schemaName === 'string' &&
+            typeof entry.tableName === 'string',
+        );
+      }
+    } catch {
+      sourceTables = [];
+    }
+    const selection = selectedSchemaTablesForSource(discoveredTables, { tables: sourceTables });
+    for (const checkbox of checkboxes) {
+      checkbox.checked = selection.has(
+        schemaTableIdentity(checkbox.dataset.schemaName ?? '', checkbox.dataset.tableName ?? ''),
+      );
+    }
+    updateSyncButton();
+  }
+
+  function updateSourceFields(): void {
+    if (!sourceSelector || !newSourceFields || !newSourceName) return;
+    const creatingSource = sourceSelector.value === '';
+    newSourceFields.hidden = !creatingSource;
+    newSourceName.required = creatingSource;
+    if (!creatingSource) newSourceName.value = '';
+    updateSyncButton();
+  }
+
+  function updateSyncButton(): void {
+    if (!sourceSelector || !newSourceName || !syncButton) return;
+    const hasSource = sourceSelector.value !== '' || newSourceName.value.trim() !== '';
+    syncButton.disabled = !hasSource || !checkboxes.some((checkbox) => checkbox.checked);
+  }
+
+  function updateScopes(): void {
+    if (!sourceSelector) return;
+    const selectedOption = sourceSelector.selectedOptions[0];
+    let sourceTables: Array<{ schemaName: string; tableName: string; landingScope: 'COMMON' | 'ENVIRONMENT' }> = [];
+    try {
+      const parsed: unknown = JSON.parse(selectedOption?.dataset.tables ?? '[]');
+      if (Array.isArray(parsed)) {
+        sourceTables = parsed.filter(
+          (entry): entry is { schemaName: string; tableName: string; landingScope: 'COMMON' | 'ENVIRONMENT' } =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.schemaName === 'string' &&
+            typeof entry.tableName === 'string' &&
+            (entry.landingScope === 'COMMON' || entry.landingScope === 'ENVIRONMENT'),
+        );
+      }
+    } catch {
+      sourceTables = [];
+    }
+    const scopes = new Map(
+      sourceTables.map((table) => [schemaTableIdentity(table.schemaName, table.tableName), table.landingScope]),
+    );
+    for (const selector of scopeSelectors) {
+      const scope = scopes.get(selector.dataset.identity ?? '');
+      const retained = selector.closest('[data-table-scope]')?.querySelector<HTMLElement>('[data-retained-scope]');
+      const hidden = selector.closest('[data-table-scope]')?.querySelector<HTMLInputElement>('[data-scope-value]');
+      selector.value = scope ?? 'COMMON';
+      selector.disabled = scope !== undefined;
+      if (retained) {
+        retained.hidden = scope === undefined;
+        retained.textContent = scope === undefined ? '' : `Existing tables retain their ${scope} scope.`;
+      }
+      if (hidden) hidden.value = selector.value;
+    }
+  }
+
+  sourceSelector?.addEventListener('change', () => {
+    updateSourceFields();
+    resetSelection();
+    updateScopes();
+  });
+  newSourceName?.addEventListener('input', updateSyncButton);
+  for (const checkbox of checkboxes) checkbox.addEventListener('change', updateSyncButton);
+  for (const selector of scopeSelectors) {
+    selector.addEventListener('change', () => {
+      const hidden = selector.closest('[data-table-scope]')?.querySelector<HTMLInputElement>('[data-scope-value]');
+      if (hidden) hidden.value = selector.value;
+    });
+  }
+  updateSourceFields();
+  updateSyncButton();
+</script>

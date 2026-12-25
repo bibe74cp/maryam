@@ -107,23 +107,28 @@ function present(value: string | null): value is string {
   return value !== null && value !== '';
 }
 
-// The credential typed for one test: password for Secret; domain, Windows user name and password for Integrated;
-// nothing for ManagedIdentity. The password is taken exactly as sent: spaces may be part of it.
-export function testCredentialFromBody(
+// The credential typed for one operation: password for Secret; domain, Windows user name and password for
+// Integrated; nothing for ManagedIdentity. The password is taken exactly as sent: spaces may be part of it.
+function credentialFromBody(
   connectionName: string,
   authenticationMethod: string,
   body: JsonObject,
+  discovery: boolean,
 ): { credential: TestCredential | undefined } | { error: FieldError } {
   const password = textField(body, 'password');
   const domain = textField(body, 'domain')?.trim() ?? null;
   const userName = textField(body, 'windowsUserName')?.trim() ?? null;
+  const operation = discovery ? 'discover tables of' : 'test';
+  const usedFor = discovery ? 'this operation' : 'this test';
 
   if (authenticationMethod === 'Secret') {
     if (present(domain) || present(userName)) {
       return {
         error: {
           code: CREDENTIAL_NOT_ALLOWED,
-          error: `Connection '${connectionName}' uses Secret authentication: give only a password for its test, not a domain or Windows user name.`,
+          error: discovery
+            ? `Connection '${connectionName}' uses Secret authentication: give only a password for schema discovery, not a domain or Windows user name.`
+            : `Connection '${connectionName}' uses Secret authentication: give only a password for its test, not a domain or Windows user name.`,
         },
       };
     }
@@ -131,7 +136,7 @@ export function testCredentialFromBody(
       return {
         error: {
           code: CREDENTIAL_MISSING,
-          error: `A password is needed to test connection '${connectionName}'. It is used for this test only and never stored.`,
+          error: `A password is needed to ${operation} connection '${connectionName}'. It is used for ${usedFor} only and never stored.`,
         },
       };
     }
@@ -143,7 +148,7 @@ export function testCredentialFromBody(
       return {
         error: {
           code: CREDENTIAL_MISSING,
-          error: `A domain, a Windows user name and a password are needed to test connection '${connectionName}' with integrated authentication. They are used for this test only and never stored.`,
+          error: `A domain, a Windows user name and a password are needed to ${operation} connection '${connectionName}' with integrated authentication. They are used for ${usedFor} only and never stored.`,
         },
       };
     }
@@ -154,9 +159,27 @@ export function testCredentialFromBody(
     return {
       error: {
         code: CREDENTIAL_NOT_ALLOWED,
-        error: `Connection '${connectionName}' uses ${authenticationMethod} authentication, which takes no password or Windows account for a test.`,
+        error: discovery
+          ? `Connection '${connectionName}' uses ${authenticationMethod} authentication, which takes no password or Windows account for schema discovery.`
+          : `Connection '${connectionName}' uses ${authenticationMethod} authentication, which takes no password or Windows account for a test.`,
       },
     };
   }
   return { credential: undefined };
+}
+
+export function testCredentialFromBody(
+  connectionName: string,
+  authenticationMethod: string,
+  body: JsonObject,
+): { credential: TestCredential | undefined } | { error: FieldError } {
+  return credentialFromBody(connectionName, authenticationMethod, body, false);
+}
+
+export function discoveryCredentialFromBody(
+  connectionName: string,
+  authenticationMethod: string,
+  body: JsonObject,
+): { credential: TestCredential | undefined } | { error: FieldError } {
+  return credentialFromBody(connectionName, authenticationMethod, body, true);
 }

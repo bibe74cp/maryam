@@ -24,7 +24,12 @@ const createClient: PostgresClientFactory = (config) => {
   return client;
 };
 
-export function postgresConfig(target: ConnectionTarget, credential: TestCredential, timeouts: TestTimeouts): pg.ClientConfig {
+export function postgresConfig(
+  target: ConnectionTarget,
+  credential: TestCredential,
+  timeouts: TestTimeouts,
+  appName = 'Maryam connection test',
+): pg.ClientConfig {
   if (target.authenticationMethod !== 'Secret' || credential.kind !== 'password') {
     throw new Error(`No PostgreSQL test configuration for authentication method '${target.authenticationMethod}' with a ${credential.kind} credential.`);
   }
@@ -38,7 +43,7 @@ export function postgresConfig(target: ConnectionTarget, credential: TestCredent
     connectionTimeoutMillis: timeouts.connectTimeoutMs,
     query_timeout: timeouts.queryTimeoutMs,
     statement_timeout: timeouts.queryTimeoutMs,
-    application_name: 'Maryam connection test',
+    application_name: appName,
   };
 }
 
