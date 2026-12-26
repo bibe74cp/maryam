@@ -67,6 +67,8 @@ services:
       MSSQL_SERVER: sqlserver
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
       MSSQL_DATABASE: ${MSSQL_DATABASE:-Maryam}
+      MARYAM_APP_USER: ${MARYAM_APP_USER:-maryam_app}
+      MARYAM_APP_PASSWORD: ${MARYAM_APP_PASSWORD:?Set MARYAM_APP_PASSWORD in .env (copy .env.example to .env)}
 
   # The Node.js backend (web/backend) in development mode: the source is mounted from the repository and the packages
   # live in a named volume, installed on the first start and again whenever package-lock.json changes. It starts once
@@ -83,8 +85,8 @@ services:
         condition: service_completed_successfully
     environment:
       DB_HOST: sqlserver
-      DB_USER: sa
-      DB_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
+      DB_USER: ${MARYAM_APP_USER:-maryam_app}
+      DB_PASSWORD: ${MARYAM_APP_PASSWORD:?Set MARYAM_APP_PASSWORD in .env (copy .env.example to .env)}
       DB_NAME: ${MSSQL_DATABASE:-Maryam}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
       CONNECTION_CREDENTIAL_ENCRYPTION_KEY: ${CONNECTION_CREDENTIAL_ENCRYPTION_KEY:?Set CONNECTION_CREDENTIAL_ENCRYPTION_KEY in .env (see .env.example)}

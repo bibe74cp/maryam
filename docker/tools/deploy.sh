@@ -7,6 +7,8 @@ set -euo pipefail
 source /usr/local/bin/common.sh
 
 : "${MSSQL_SA_PASSWORD:?MSSQL_SA_PASSWORD must be set}"
+: "${MARYAM_APP_USER:?MARYAM_APP_USER must be set}"
+: "${MARYAM_APP_PASSWORD:?MARYAM_APP_PASSWORD must be set}"
 SERVER="${MSSQL_SERVER:-sqlserver}"
 DATABASE="${MSSQL_DATABASE:-Maryam}"
 
@@ -34,5 +36,10 @@ sqlpackage /Action:Publish \
     /TargetTimeout:1800 \
     /p:CommandTimeout=1800 \
     ${SQLPACKAGE_ARGS:-}
+
+log "provisioning the application user $MARYAM_APP_USER"
+sqlcmd -S "$SERVER" -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+    -v AppUser="$MARYAM_APP_USER" AppPassword="$MARYAM_APP_PASSWORD" DatabaseName="$DATABASE" \
+    -i /usr/local/bin/provision-app-user.sql
 
 log "done: database $DATABASE is deployed"

@@ -26,14 +26,19 @@ test('a session lifetime that is not a positive number is rejected', () => {
   }
 });
 
-test('the database configuration falls back to the development defaults', () => {
-  assert.deepEqual(readDatabaseConfig({}), {
+test('the database configuration uses the application user and development defaults', () => {
+  assert.deepEqual(readDatabaseConfig({ DB_USER: 'maryam_app', DB_PASSWORD: 'secret' }), {
     host: 'localhost',
     port: 1433,
-    user: 'sa',
-    password: '',
+    user: 'maryam_app',
+    password: 'secret',
     database: 'Maryam',
   });
+});
+
+test('the database user and password are required', () => {
+  assert.throws(() => readDatabaseConfig({ DB_PASSWORD: 'secret' }), /DB_USER must be set/);
+  assert.throws(() => readDatabaseConfig({ DB_USER: 'maryam_app' }), /DB_PASSWORD must be set/);
 });
 
 test('the credential encryption key is read from the environment', () => {

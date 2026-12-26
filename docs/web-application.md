@@ -25,7 +25,7 @@ The requirements and the `.env` file are the same as for the database: see [runn
 | `SESSION_TTL_HOURS` | no | How many hours a session lasts after sign-in, default `8`. Must be a positive number: the backend refuses to start when it is not. |
 | `CONNECTION_CREDENTIAL_ENCRYPTION_KEY` | yes | Exactly 64 hexadecimal characters representing 32 random bytes. Generates and protects the application key used to encrypt saved `Secret` connection passwords. |
 
-Both ports are published on `127.0.0.1` only, so they are not reachable from the network. The backend uses the same `MSSQL_SA_PASSWORD` and `MSSQL_DATABASE` as the database, so the password lives in one place and is passed to the container at run time, never built into an image.
+Both ports are published on `127.0.0.1` only, so they are not reachable from the network. The backend connects with the application login (`MARYAM_APP_USER` and `MARYAM_APP_PASSWORD`, see [running locally](running-locally.md#settings)) and the same `MSSQL_DATABASE` as the database, so each password lives in one place and is passed to the container at run time, never built into an image.
 
 Copy `.env.example` to `.env`, then generate the required encryption key:
 
@@ -416,12 +416,13 @@ The schema discovery integration test is skipped during the normal backend test 
 docker-compose --profile test up -d sqlserver-test postgres-test
 docker-compose run --rm --no-deps `
   -e SCHEMA_DISCOVERY_TARGETS=1 `
+  -e MSSQL_SA_PASSWORD=<sa password of .env> `
   -e POSTGRES_TEST_PASSWORD=Maryam-Dev-Postgres-1 `
   backend npx tsx --test src/schema-discovery/integration.test.ts
 docker-compose --profile test stop sqlserver-test postgres-test
 ```
 
-The SQL Server password is inherited from `MSSQL_SA_PASSWORD` through the backend's `DB_PASSWORD`; the PostgreSQL test password must match `POSTGRES_TEST_PASSWORD` in `.env` (replace the example value in the command if customized). The test targets are fixed to `sqlserver-test` and `postgres-test` on the isolated Compose network; do not redirect these tests to a shared development or production server. Both services have no published ports or persistent data volumes.
+The SQL Server test password is the `sa` password of the test container, which is `MSSQL_SA_PASSWORD` in `.env`: pass it with `-e` because the backend itself runs as the application user and does not receive it; the PostgreSQL test password must match `POSTGRES_TEST_PASSWORD` in `.env` (replace the example value in the command if customized). The test targets are fixed to `sqlserver-test` and `postgres-test` on the isolated Compose network; do not redirect these tests to a shared development or production server. Both services have no published ports or persistent data volumes.
 
 With their administrative test accounts, the tests create a uniquely named disposable database on each engine, add a restricted login/role and visible and hidden fixtures, then drop the database and login/role. They verify qualified table identity, primary-key membership, native type details, ordinal gaps after a dropped column, and that inaccessible tables and views are not returned. SQL Server needs `CREATE DATABASE`, `CREATE LOGIN` and database user/object-grant permissions; PostgreSQL needs `CREATEDB`, `CREATEROLE` and grant permissions. The fixture databases are isolated from Maryam's metadata database and contain no application data.
 
@@ -446,7 +447,7 @@ Then `docker-compose up -d` installs the new packages on the next start. (Instal
 
 ## Choices that are for development only
 
-- The backend connects as the **`sa` login**. A least-privilege login for the application is planned for when it has real data access.
+- The backend connects as the application login (`MARYAM_APP_USER`, default `maryam_app`), never as `sa`. The `deploy` job creates it and resets its password from `.env` on every run, so to rotate the password change `MARYAM_APP_PASSWORD` and run `docker-compose up -d` (or `docker-compose run --rm deploy`). The login can run the procedures of the `app`, `cfg` and `meta` schemas and read the `cfg` and `meta` tables; it cannot write tables directly, read the `app` user and session tables, or change the schema. `sa` is used only by the server health check, the deployment and the tests.
 - The backend **trusts the database's self-signed certificate** (`trustServerCertificate`). Do not carry this into a production configuration.
 - Both containers run **development servers** (`nodemon` and `astro dev`), not production builds.
 - The session cookie is **not `Secure`**, because the development stack is plain HTTP on loopback; it must be marked `Secure` before any deployment over a network.

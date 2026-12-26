@@ -58,6 +58,8 @@ function Get-FreePort {
 }
 
 $password = 'Verif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+# The password of the application login the backend uses to reach the database container.
+$script:dbAppPassword = 'Verif1cationApp!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 # The password of the postgres-test container, the PostgreSQL target of the connection tests.
 $postgresPassword = 'Verif1cationPg!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $keyBytes = New-Object byte[] 32
@@ -84,6 +86,7 @@ function New-Settings([hashtable] $Values) {
 function Get-Settings([hashtable] $Override = @{}) {
     $values = @{
         MSSQL_SA_PASSWORD = $password
+        MARYAM_APP_PASSWORD = $script:dbAppPassword
         ACCEPT_EULA = $eula
         POSTGRES_TEST_PASSWORD = $postgresPassword
         CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $script:credentialEncryptionKey
@@ -445,11 +448,25 @@ function Send-SchemaSync {
         [hashtable] $Scopes,
         [string] $Password,
         [string] $SourceId = '',
-        [string] $NewSourceName = ''
+        [string] $NewSourceName = '',
+        [hashtable] $SynchronizedColumns
     )
     $state = Get-SchemaDiscoveryState $Html
     $discovery = ConvertFrom-Json -InputObject $state
     $tables = @($discovery.tables)
+    $savedColumnsByTable = @{}
+    if ($SourceId -ne '') {
+        $sourceOptionPattern = '<option\b(?=[^>]*\bvalue="' + [regex]::Escape($SourceId) + '")[^>]*>'
+        $sourceOption = [regex]::Match($Html, $sourceOptionPattern).Value
+        $tablesAttribute = [regex]::Match($sourceOption, '\bdata-tables="([^"]*)"')
+        if ($tablesAttribute.Success) {
+            $savedTables = ConvertFrom-Json -InputObject ([System.Net.WebUtility]::HtmlDecode($tablesAttribute.Groups[1].Value))
+            foreach ($savedTable in @($savedTables)) {
+                $identity = ConvertTo-Json -InputObject @([string]$savedTable.schemaName, [string]$savedTable.tableName) -Compress
+                $savedColumnsByTable[$identity] = @($savedTable.columns | Where-Object { $_.isSynchronized } | ForEach-Object { [string]$_.columnName })
+            }
+        }
+    }
     $selected = [System.Collections.Generic.List[string]]::new()
     $form = @{
         intent = 'sync'
@@ -467,6 +484,28 @@ function Send-SchemaSync {
         $scope = [string]$Scopes[$tableName]
         if ($scope -notin 'COMMON', 'ENVIRONMENT') { throw "No valid landing scope was provided for $tableName." }
         $form["landingScope:$identity"] = $scope
+
+        $fieldName = "synchronizedColumn:$identity"
+        $columnNames = @()
+        if ($SynchronizedColumns -and $SynchronizedColumns.ContainsKey($tableName)) {
+            $columnNames = @($SynchronizedColumns[$tableName])
+        }
+        elseif ($savedColumnsByTable.ContainsKey($identity)) {
+            $columnNames = @($savedColumnsByTable[$identity])
+        }
+        else {
+            foreach ($tagMatch in [regex]::Matches($Html, '<input\b[^>]*data-column-checkbox[^>]*>')) {
+                $tag = $tagMatch.Value
+                $nameAttribute = [regex]::Match($tag, '\bname="([^"]*)"')
+                if (-not $nameAttribute.Success -or [System.Net.WebUtility]::HtmlDecode($nameAttribute.Groups[1].Value) -cne $fieldName) { continue }
+                if ($tag -match '\bdisabled(?:\s|=|>)' -or $tag -notmatch '\bchecked(?:\s|=|>)') { continue }
+                $valueAttribute = [regex]::Match($tag, '\bvalue="([^"]*)"')
+                if ($valueAttribute.Success) {
+                    $columnNames += [System.Net.WebUtility]::HtmlDecode($valueAttribute.Groups[1].Value)
+                }
+            }
+        }
+        if ($columnNames.Count -gt 0) { $form[$fieldName] = @($columnNames) }
     }
     $form['selectedTable'] = @($selected)
     return Send-Form "connections/$ConnectionId/tables" $form
@@ -646,6 +685,15 @@ try {
         $api = Get-Http "http://127.0.0.1:$($ports.BACKEND_PORT)/api/clients" -Anonymous
         Assert-True ($api.Status -eq 401) "The API should answer 401 without a session, got $($api.Status)."
         Assert-True ($api.Body -match 'Authentication required') "The API refusal should say authentication is required: $($api.Body)"
+    }
+
+    Test-Case 'the backend connects to the database as the application user, not sa' {
+        Ensure-Stack
+        $api = Invoke-WebRequest -Uri "http://127.0.0.1:$($ports.BACKEND_PORT)/health" -UseBasicParsing -SkipHttpErrorCheck
+        Assert-True ($api.StatusCode -eq 200) "The backend should be healthy, got $($api.StatusCode)."
+        $logins = (Invoke-Query "SELECT STRING_AGG(login_name, ',') FROM (SELECT DISTINCT login_name FROM sys.dm_exec_sessions WHERE is_user_process = 1 AND program_name NOT LIKE 'SQLCMD%' AND program_name NOT LIKE 'go-mssqldb%') AS s" 'master')[0]
+        Assert-True ($logins -match 'maryam_app') "The backend should hold sessions as maryam_app, got '$logins'."
+        Assert-True ($logins -notmatch '\bsa\b') "No application session may run as sa, got '$logins'."
     }
 
     Test-Case 'the backend and the page report a database that is down, and recover' {
@@ -1243,11 +1291,25 @@ CREATE TABLE "$schemaName"."TThree" ("Id" integer PRIMARY KEY, "Label" varchar(3
             $tableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName'")[0]
             $columnCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[SchemaName] = N'$schemaName'")[0]
             Assert-True ($tableCount -eq '2' -and $columnCount -eq '5') "The initial $engine import should persist two selected tables and five columns, got $tableCount tables and $columnCount columns."
+            $defaultColumnFlags = (Invoke-Query "SELECT CONCAT(SUM(CASE WHEN c.[IsKey] = 1 AND c.[IsSynchronized] = 1 THEN 1 ELSE 0 END), '|', SUM(CASE WHEN c.[IsKey] = 0 AND c.[IsSynchronized] = 0 THEN 1 ELSE 0 END), '|', SUM(CASE WHEN c.[IsKey] = 1 AND c.[IsSynchronized] = 0 THEN 1 ELSE 0 END), '|', SUM(CASE WHEN c.[IsKey] = 0 AND c.[IsSynchronized] = 1 THEN 1 ELSE 0 END)) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[SchemaName] = N'$schemaName'")[0]
+            Assert-True ($defaultColumnFlags -eq '2|3|0|0') "The initial $engine import should store both keys synchronized and all three non-key columns unsynchronized, got '$defaultColumnFlags'."
             $scopeCounts = (Invoke-Query "SELECT CONCAT(SUM(CASE WHEN [LandingScope] = 'COMMON' THEN 1 ELSE 0 END), '|', SUM(CASE WHEN [LandingScope] = 'ENVIRONMENT' THEN 1 ELSE 0 END)) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId")[0]
             Assert-True ($scopeCounts -eq '1|1') "The $engine import should persist COMMON and ENVIRONMENT scopes, got '$scopeCounts'."
             Assert-True ($createdSource.Body -match 'Existing tables retain their') 'After creation, the selected Source should be available for subsequent syncs with retained scopes.'
 
-            $repeat = Send-SchemaSync $connectionId $createdSource.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
+            $chosenColumns = Send-SchemaSync $connectionId $createdSource.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" '' @{ TOne = @('MutableValue'); TTwo = @() }
+            Assert-True ($chosenColumns.Status -eq 200 -and $chosenColumns.Body -match '1 columns changed') "The $engine browser should persist a changed non-key synchronization choice."
+            $chosenColumnFlags = (Invoke-Query "SELECT CONCAT(MAX(CASE WHEN c.[ColumnName] = N'Id' THEN CONCAT(CONVERT(VARCHAR(1), c.[IsKey]), '|', CONVERT(VARCHAR(1), c.[IsSynchronized])) END), '|', MAX(CASE WHEN c.[ColumnName] = N'MutableValue' THEN CONCAT(CONVERT(VARCHAR(1), c.[IsKey]), '|', CONVERT(VARCHAR(1), c.[IsSynchronized])) END), '|', MAX(CASE WHEN c.[ColumnName] = N'RemovedColumn' THEN CONCAT(CONVERT(VARCHAR(1), c.[IsKey]), '|', CONVERT(VARCHAR(1), c.[IsSynchronized])) END)) FROM [meta].[SourceColumn] AS c JOIN [meta].[SourceTable] AS t ON t.[SourceTableId] = c.[SourceTableId] WHERE t.[SourceId] = $sourceId AND t.[TableName] = N'TOne'")[0]
+            Assert-True ($chosenColumnFlags -eq '1|1|0|1|0|0') "The $engine changed choice should be synchronized independently of IsKey, got '$chosenColumnFlags'."
+            $sourcesResponse = Get-Http "http://127.0.0.1:$($ports.BACKEND_PORT)/api/connections/$connectionId/sources" -Cookie $script:sessions[$ports.FRONTEND_PORT]
+            Assert-True ($sourcesResponse.Status -eq 200) "The $engine source API should return persisted column choices."
+            $listedSources = @(ConvertFrom-Json -InputObject $sourcesResponse.Body)
+            $listedSource = @($listedSources | Where-Object { $_.sourceId -eq $sourceId }) | Select-Object -First 1
+            $listedTable = @($listedSource.tables | Where-Object { $_.schemaName -ceq $schemaName -and $_.tableName -ceq 'TOne' }) | Select-Object -First 1
+            $listedColumn = @($listedTable.columns | Where-Object { $_.columnName -ceq 'MutableValue' }) | Select-Object -First 1
+            Assert-True ($listedColumn -and $listedColumn.isSynchronized -eq $true) "The $engine source API should return the saved MutableValue synchronization choice."
+
+            $repeat = Send-SchemaSync $connectionId $chosenColumns.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
             Assert-True ($repeat.Status -eq 200 -and $repeat.Body -match 'No metadata changes were needed' -and $repeat.Body -match '0 tables added, 0 tables changed, 0 columns added and 0 columns changed') "An identical $engine synchronization should be a no-op."
 
             $addThird = Send-SchemaSync $connectionId $repeat.Body $schemaName @('TThree') @{ TThree = 'COMMON' } $credential "$sourceId" ''
@@ -1263,6 +1325,12 @@ CREATE TABLE "$schemaName"."TThree" ("Id" integer PRIMARY KEY, "Label" varchar(3
             }
             $freshBrowse = Send-Form $browserPath @{ intent = 'browse'; password = $credential }
             Assert-True ($freshBrowse.Status -eq 200 -and $freshBrowse.Body -notmatch [regex]::Escape("$schemaName.TThree")) "The dropped $engine table should be absent from a fresh discovery."
+            $sourcesAfterBrowse = Get-Http "http://127.0.0.1:$($ports.BACKEND_PORT)/api/connections/$connectionId/sources" -Cookie $script:sessions[$ports.FRONTEND_PORT]
+            Assert-True ($sourcesAfterBrowse.Status -eq 200) "The $engine source API should continue returning saved choices after a fresh browse."
+            $listedAfterBrowse = @(ConvertFrom-Json -InputObject $sourcesAfterBrowse.Body | Where-Object { $_.sourceId -eq $sourceId }) | Select-Object -First 1
+            $tableAfterBrowse = @($listedAfterBrowse.tables | Where-Object { $_.schemaName -ceq $schemaName -and $_.tableName -ceq 'TOne' }) | Select-Object -First 1
+            $columnAfterBrowse = @($tableAfterBrowse.columns | Where-Object { $_.columnName -ceq 'MutableValue' }) | Select-Object -First 1
+            Assert-True ($columnAfterBrowse -and $columnAfterBrowse.isSynchronized -eq $true) "The $engine saved non-key choice should remain available after browsing fresh schema."
             $preserveAbsent = Send-SchemaSync $connectionId $freshBrowse.Body $schemaName @('TOne', 'TTwo') $newScopes $credential "$sourceId" ''
             Assert-True ($preserveAbsent.Status -eq 200 -and $preserveAbsent.Body -match 'No metadata changes were needed') "Syncing two $engine tables must not change absent metadata."
             $tableCount = (Invoke-Query "SELECT COUNT(*) FROM [meta].[SourceTable] WHERE [SourceId] = $sourceId AND [SchemaName] = N'$schemaName'")[0]
@@ -1415,9 +1483,11 @@ END
 
     Test-Case 'no password or encryption key is in the repository files or images' {
         Ensure-Stack
-        $secrets = @($password, $script:appUser.Password, $script:credentialEncryptionKey)
+        $secrets = @($password, $script:dbAppPassword, $script:appUser.Password, $script:credentialEncryptionKey)
         $real = Get-EnvFileValue 'MSSQL_SA_PASSWORD'
         if ($real) { $secrets += $real }
+        $realApp = Get-EnvFileValue 'MARYAM_APP_PASSWORD'
+        if ($realApp) { $secrets += $realApp }
         $realKey = Get-EnvFileValue 'CONNECTION_CREDENTIAL_ENCRYPTION_KEY'
         if ($realKey) { $secrets += $realKey }
         # Every file git would commit: tracked, or untracked and not ignored.

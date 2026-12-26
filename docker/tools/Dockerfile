@@ -30,7 +30,7 @@ RUN case "${ACCEPT_EULA^^}" in \
     && rm -rf /var/lib/apt/lists/* \
     && dotnet tool install --global microsoft.sqlpackage
 
-COPY *.sh /usr/local/bin/
+COPY *.sh *.sql /usr/local/bin/
 # A script saved with Windows line endings would fail in the container: strip any CR.
 RUN sed -i 's/\r$//' /usr/local/bin/*.sh && chmod +x /usr/local/bin/*.sh
 

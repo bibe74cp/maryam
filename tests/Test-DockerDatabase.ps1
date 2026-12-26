@@ -51,7 +51,7 @@ if ($eula.ToUpperInvariant() -notin 'Y', 'YES') {
 }
 
 # Settings given in the environment would override the settings files this script writes: drop them.
-foreach ($name in 'ACCEPT_EULA', 'MSSQL_SA_PASSWORD', 'MSSQL_PORT', 'MSSQL_DATABASE', 'TEST_TARGET') {
+foreach ($name in 'ACCEPT_EULA', 'MSSQL_SA_PASSWORD', 'MARYAM_APP_USER', 'MARYAM_APP_PASSWORD', 'MSSQL_PORT', 'MSSQL_DATABASE', 'TEST_TARGET') {
     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
 }
 
@@ -64,6 +64,9 @@ function Get-FreePort {
 }
 
 $password = 'Verif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$appPassword = 'AppVerif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+# Compose requires the key even though this script starts only the database services.
+$encryptionKey = -join ((1..64) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
 $port = Get-FreePort
 $database = 'Maryam'
 $script:settingsCounter = 0
@@ -78,7 +81,7 @@ function New-Settings([hashtable] $Values) {
 }
 
 function Get-Settings([hashtable] $Override = @{}) {
-    $values = @{ MSSQL_SA_PASSWORD = $password; ACCEPT_EULA = $eula; MSSQL_PORT = $port }
+    $values = @{ MSSQL_SA_PASSWORD = $password; MARYAM_APP_PASSWORD = $appPassword; ACCEPT_EULA = $eula; MSSQL_PORT = $port; CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $encryptionKey }
     foreach ($key in $Override.Keys) { $values[$key] = $Override[$key] }
     return New-Settings $values
 }
@@ -148,7 +151,7 @@ function Ensure-Stack {
     if ($script:stackReady) { return }
     # The database and its deployment only: other services of the file (such as the web application) are not
     # part of what this script verifies and would slow it down.
-    $up = Invoke-Compose -Arguments @('up', '-d', 'sqlserver', 'deploy')
+    $up = Invoke-Compose -Arguments @('up', '-d', '--build', 'sqlserver', 'deploy')
     if ($up.ExitCode -ne 0) { throw "docker-compose up -d failed:`n$($up.Output)" }
     $code = Wait-Deploy
     if ($code -ne 0) { throw "The deploy job exited with status $code." }
@@ -210,6 +213,14 @@ try {
         $result = Invoke-Compose -Arguments @('up', '-d') -SettingsFile $settings
         Assert-True ($result.ExitCode -ne 0) 'up -d should fail without a password.'
         Assert-True ($result.Output -match 'MSSQL_SA_PASSWORD') "The message should name MSSQL_SA_PASSWORD:`n$($result.Output)"
+        Assert-True ((Get-ProjectContainerCount) -eq 0) 'No container should have been created.'
+    }
+
+    Test-Case 'missing application password stops before any container starts' {
+        $settings = Get-Settings @{ MARYAM_APP_PASSWORD = $null }
+        $result = Invoke-Compose -Arguments @('up', '-d') -SettingsFile $settings
+        Assert-True ($result.ExitCode -ne 0) 'up -d should fail without an application password.'
+        Assert-True ($result.Output -match 'MARYAM_APP_PASSWORD') "The message should name MARYAM_APP_PASSWORD:`n$($result.Output)"
         Assert-True ((Get-ProjectContainerCount) -eq 0) 'No container should have been created.'
     }
 
@@ -404,13 +415,39 @@ GO
         Assert-True ($withProfile.Output -match 'sqlserver-test' -and $withProfile.Output -match 'tests') 'The test services should exist under the test profile.'
     }
 
+    Test-Case 'the application user is provisioned with least privilege and its password follows the settings' {
+        Ensure-Stack
+        function Invoke-AsApp([string] $Pass, [string] $Query) {
+            $lines = & docker exec (Get-ContainerId 'sqlserver') /opt/mssql-tools18/bin/sqlcmd -S localhost -U maryam_app -P $Pass -C -b -h -1 -W -d $database -Q "SET NOCOUNT ON; $Query" 2>&1
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($lines -join "`n") }
+        }
+        $who = Invoke-AsApp $appPassword 'SELECT SUSER_SNAME()'
+        Assert-True ($who.ExitCode -eq 0 -and $who.Output.Trim() -eq 'maryam_app') "The application user should sign in: $($who.Output)"
+        Assert-True ((Invoke-AsApp $appPassword 'SELECT COUNT(*) FROM cfg.Environment').ExitCode -eq 0) 'The application user should read cfg tables.'
+        Assert-True ((Invoke-AsApp $appPassword 'EXEC cfg.AddClient @ClientCode = ''APPUSR'', @DisplayName = N''x''').ExitCode -eq 0) 'The application user should run procedures.'
+        Assert-True ((Invoke-AsApp $appPassword 'DELETE FROM cfg.Client WHERE ClientCode = ''APPUSR''').ExitCode -ne 0) 'Direct writes must be denied.'
+        Assert-True ((Invoke-AsApp $appPassword 'SELECT COUNT(*) FROM app.AppUser').ExitCode -ne 0) 'Reading the user table must be denied.'
+        Assert-True ((Invoke-AsApp $appPassword 'CREATE TABLE dbo.Denied (Id INT)').ExitCode -ne 0) 'Creating tables must be denied.'
+        Assert-True ((Invoke-AsApp $appPassword 'CREATE LOGIN denied_login WITH PASSWORD = ''Xx1!xxxxxxxx''').ExitCode -ne 0) 'Creating logins must be denied.'
+
+        $newPassword = $appPassword + 'N'
+        $changed = Get-Settings @{ MARYAM_APP_PASSWORD = $newPassword }
+        $run = Invoke-Compose -Arguments @('run', '--rm', 'deploy') -SettingsFile $changed
+        Assert-True ($run.ExitCode -eq 0) "Deploying with a new application password failed:`n$($run.Output)"
+        Assert-True ((Invoke-AsApp $newPassword 'SELECT 1').ExitCode -eq 0) 'The new password should work.'
+        Assert-True ((Invoke-AsApp $appPassword 'SELECT 1').ExitCode -ne 0) 'The old password should no longer work.'
+        $back = Invoke-Compose -Arguments @('run', '--rm', 'deploy')
+        Assert-True ($back.ExitCode -eq 0) "Deploying again failed:`n$($back.Output)"
+    }
+
     Test-Case 'no password is committed' {
         $tracked = & git -C $repo ls-files
         Assert-True (@($tracked | Where-Object { $_ -eq '.env' }).Count -eq 0) '.env must not be tracked.'
         $ignored = & git -C $repo check-ignore .env
         Assert-True ($LASTEXITCODE -eq 0) '.env must be ignored by git.'
         $example = Get-Content (Join-Path $repo '.env.example')
-        Assert-True (@($example | Where-Object { $_ -match '^\s*(MSSQL_SA_PASSWORD|ACCEPT_EULA)\s*=\s*\S' }).Count -eq 0) '.env.example must leave the password and the licence answer empty.'
+        Assert-True (@($example | Where-Object { $_ -match '^\s*(MSSQL_SA_PASSWORD|MARYAM_APP_PASSWORD|ACCEPT_EULA)\s*=\s*\S' }).Count -eq 0) '.env.example must leave the passwords and the licence answer empty.'
+        Assert-True (@($example | Where-Object { $_ -match '^#?\s*MARYAM_APP_USER\s*=' }).Count -eq 1) '.env.example must list MARYAM_APP_USER.'
     }
 }
 finally {
