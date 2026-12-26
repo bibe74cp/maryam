@@ -26,14 +26,15 @@ const isActive = (href: string) => (href === '/' ? current === '/' : current ===
 
 <Layout title={title} wide={wide}>
   <header class="flex flex-wrap items-center justify-between gap-4 border-b border-edge pb-4">
-    <a href="/" class="inline-flex items-center" aria-label="Maryam home">
+    <a href="/" class="inline-flex items-center gap-2" aria-label="Maryam home">
       <img
-        src="/branding/logo-lockup.svg"
-        alt="Maryam"
-        width="540"
-        height="140"
-        class="h-10 w-auto"
+        src="/branding/logo-mark.svg"
+        alt=""
+        width="256"
+        height="256"
+        class="h-10 w-10"
       />
+      <span class="text-base font-semibold text-body">Maryam</span>
     </a>
     <div class="flex items-center gap-4 text-sm">
       {user && <span class="text-muted" data-current-user>{user.username}</span>}
