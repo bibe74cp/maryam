@@ -23,7 +23,6 @@ import {
   serverFormFromRecord,
   serverFormFromRequest,
   serverInput,
-  withoutCredentialRef,
 } from './crud-forms.ts';
 
 function form(entries: Record<string, string>): FormData {
@@ -100,7 +99,7 @@ test('a client database without an environment sends null, so the procedure repo
   });
 });
 
-test('connection forms keep the credential reference but never hold a secret value', () => {
+test('connection forms keep credential presence metadata out of editable values', () => {
   assert.deepEqual(emptyConnectionForm(), {
     clientCode: '',
     connectionName: '',
@@ -110,7 +109,6 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: '',
     authenticationMethod: 'Secret',
     loginName: '',
-    credentialRef: '',
     requiresEncryption: true,
     allowUntrustedCertificate: false,
   });
@@ -126,7 +124,7 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: 'crm_prod',
     authenticationMethod: 'Secret',
     loginName: 'crm_reader',
-    credentialRef: 'keyvault://vault/crm',
+    hasCredential: true,
     requiresEncryption: true,
     allowUntrustedCertificate: true,
     lastTest: null,
@@ -140,7 +138,6 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: 'crm_prod',
     authenticationMethod: 'Secret',
     loginName: 'crm_reader',
-    credentialRef: 'keyvault://vault/crm',
     requiresEncryption: true,
     allowUntrustedCertificate: true,
   });
@@ -151,9 +148,11 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: null,
     authenticationMethod: 'Integrated',
     loginName: null,
-    credentialRef: null,
+    hasCredential: false,
   });
-  assert.deepEqual([integrated.port, integrated.databaseName, integrated.loginName, integrated.credentialRef], ['', '', '', '']);
+  assert.deepEqual([integrated.port, integrated.databaseName, integrated.loginName], ['', '', '']);
+  assert.equal('hasCredential' in connectionFormFromRecord(record), false);
+  assert.equal('password' in connectionFormFromRecord(record), false);
 
   // A ticked checkbox is sent as "on"; an unticked one is not sent at all.
   const values = connectionFormFromRequest(
@@ -166,7 +165,6 @@ test('connection forms keep the credential reference but never hold a secret val
       databaseName: '',
       authenticationMethod: 'Integrated',
       loginName: '',
-      credentialRef: '',
       allowUntrustedCertificate: 'on',
     }),
   );
@@ -181,7 +179,6 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: null,
     authenticationMethod: 'Integrated',
     loginName: null,
-    credentialRef: null,
     requiresEncryption: false,
     allowUntrustedCertificate: true,
   });
@@ -193,14 +190,10 @@ test('connection forms keep the credential reference but never hold a secret val
     databaseName: null,
     authenticationMethod: 'Integrated',
     loginName: 'crm_reader',
-    credentialRef: null,
     requiresEncryption: false,
     allowUntrustedCertificate: true,
   });
 
-  const rejected = withoutCredentialRef({ ...values, authenticationMethod: 'Secret', credentialRef: 'hunter2' });
-  assert.equal(rejected.credentialRef, '');
-  assert.equal(JSON.stringify(rejected).includes('hunter2'), false);
 });
 
 test('a password field in a submitted connection form is never read', () => {

@@ -18,7 +18,6 @@ import type {
 import { credentialFieldsFor, testCredentialFromRequest } from '../../../lib/connection-wizard.ts';
 import { fieldText } from '../../../lib/forms.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
-import { isLocalVaultReference } from '../../../lib/vault.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 import {
   landingScopeForSelection,
@@ -64,7 +63,12 @@ if (record && Astro.request.method === 'POST') {
   } else if (intent === 'browse') {
     const credential = testCredentialFromRequest(form, record.authenticationMethod);
     const result = await client.discoverConnectionSchema(record.connectionId, credential);
-    if (result.ok) discovery = result.value;
+    if (result.ok) {
+      discovery = result.value;
+      if (record.authenticationMethod === 'Secret' && credential.password) {
+        record = { ...record, hasCredential: true };
+      }
+    }
     else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
     else if (result.error.status === 404) missing = true;
     else error = result.error.message;
@@ -122,6 +126,9 @@ if (record && Astro.request.method === 'POST') {
               syncResult = result.value;
               selectedSourceId = String(result.value.sourceId);
               newSourceName = '';
+              if (record.authenticationMethod === 'Secret' && credential.password) {
+                record = { ...record, hasCredential: true };
+              }
             } else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
             else if (result.error.status === 404) missing = true;
             else {
@@ -149,7 +156,8 @@ if (record && discovery && !missing) {
 
 if (missing) Astro.response.status = 404;
 const credentialFields = record ? credentialFieldsFor(record.authenticationMethod) : [];
-const usesLocalVaultSecret = record?.authenticationMethod === 'Secret' && isLocalVaultReference(record.credentialRef);
+const usesSavedCredential = record?.authenticationMethod === 'Secret' && record.hasCredential;
+const passwordRequired = record?.authenticationMethod !== 'Secret' || !record.hasCredential;
 const canBrowse = Boolean(record && ['SQL Server', 'PostgreSQL'].includes(record.databaseEngine));
 const canAuthenticate = Boolean(record && supportsSchemaDiscoveryAuthentication(record.authenticationMethod));
 const notFound = missing || (record === undefined && error === undefined);
@@ -204,8 +212,8 @@ if (discovery && selectedSourceId !== '') {
             <>
               <p class="mt-4 text-sm text-muted">
                 Browse reads only tables and columns visible to the supplied account in the connection&apos;s effective
-                database. Discovery and Save / Sync are separate operations. A configured local secret is resolved
-                separately for each operation; any transient credentials are never saved.
+                database. Discovery and Save / Sync are separate operations. A saved encrypted password is used
+                automatically when available; a supplied password is retained only if that operation succeeds.
               </p>
               <form method="post" action={connectionPaths.tables(record.connectionId)} class="mt-5 space-y-4" data-discovery-form>
                 <input type="hidden" name="intent" value="browse" />
@@ -216,9 +224,9 @@ if (discovery && selectedSourceId !== '') {
                 {credentialFields.includes('password') && (
                   <PasswordField
                     name="password"
-                    label={usesLocalVaultSecret ? 'Password fallback (optional)' : 'Password'}
-                    required={!usesLocalVaultSecret}
-                    hint={usesLocalVaultSecret ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                    label={usesSavedCredential ? 'Replacement password (optional)' : 'Password'}
+                    required={passwordRequired}
+                    hint={usesSavedCredential ? 'Leave blank to use the saved encrypted password.' : undefined}
                   />
                 )}
                 <button
@@ -403,7 +411,8 @@ if (discovery && selectedSourceId !== '') {
                     </div>
                     <div class="space-y-4 border-t border-edge pt-5">
                       <p class="text-sm text-muted">
-                        Save / Sync re-reads checked tables using the configured local secret or credentials below.
+                        Save / Sync re-reads checked tables using the saved encrypted password when available or
+                        credentials below. A supplied password is retained only if synchronization succeeds.
                         Unchecked or absent metadata is retained; nothing is deleted.
                       </p>
                       {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
@@ -413,9 +422,9 @@ if (discovery && selectedSourceId !== '') {
                       {credentialFields.includes('password') && (
                         <PasswordField
                           name="password"
-                          label={usesLocalVaultSecret ? 'Password fallback (optional)' : 'Password'}
-                          required={!usesLocalVaultSecret}
-                          hint={usesLocalVaultSecret ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                          label={usesSavedCredential ? 'Replacement password (optional)' : 'Password'}
+                          required={passwordRequired}
+                          hint={usesSavedCredential ? 'Leave blank to use the saved encrypted password.' : undefined}
                         />
                       )}
                       <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">

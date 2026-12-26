@@ -5,15 +5,14 @@ AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
     EXEC cfg.AddClient @ClientCode = 'GLOBEX', @DisplayName = N'Globex';
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
-        @DatabaseName = N'CRM', @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader',
-        @CredentialRef = N'keyvault://maryam-dev/crm';
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'Shop', @ServerName = N'shop-pg01',
-        @DatabaseName = N'shop', @AuthenticationMethod = 'Secret', @LoginName = N'shop_reader',
-        @CredentialRef = N'keyvault://maryam-dev/shop', @DatabaseEngine = 'PostgreSQL', @Port = 5432;
-    EXEC cfg.AddConnection @ClientCode = 'GLOBEX', @ConnectionName = N'CRM', @ServerName = N'globex-sql01',
-        @DatabaseName = N'CRM', @AuthenticationMethod = 'Secret', @LoginName = N'globex_reader',
-        @CredentialRef = N'keyvault://maryam-dev/globex';
+    DECLARE @AcmeId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @GlobexId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'GLOBEX');
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [DatabaseName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES
+        (@AcmeId, N'CRM', N'crm-sql01', N'CRM', 'Secret', N'keyvault://maryam-dev/crm', N'crm_reader'),
+        (@AcmeId, N'Shop', N'shop-pg01', N'shop', 'Secret', N'keyvault://maryam-dev/shop', N'shop_reader'),
+        (@GlobexId, N'CRM', N'globex-sql01', N'CRM', 'Secret', N'keyvault://maryam-dev/globex', N'globex_reader');
+    UPDATE cfg.Connection SET [DatabaseEngine] = 'PostgreSQL', [Port] = 5432 WHERE [ClientId] = @AcmeId AND [ConnectionName] = N'Shop';
 END;
 GO
 CREATE PROCEDURE SyncSourceTablesTests.[Cleanup]
@@ -44,8 +43,9 @@ BEGIN
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
         @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader',
-        @ExpectedCredentialRef = N'keyvault://maryam-dev/crm', @ExpectedRequiresEncryption = 1,
-        @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'SourceCRM', @TablesJson = @Tables,
+        @ExpectedHasCredential = 0, @ExpectedRequiresEncryption = 1,
+        @ExpectedAllowUntrustedCertificate = 0, @CredentialCiphertext = 0xAABBCC,
+        @NewSourceName = N'SourceCRM', @TablesJson = @Tables,
         @SourceId = @SourceId OUTPUT, @TablesAdded = @TablesAdded OUTPUT, @TablesUpdated = @TablesUpdated OUTPUT,
         @ColumnsAdded = @ColumnsAdded OUTPUT, @ColumnsUpdated = @ColumnsUpdated OUTPUT;
 
@@ -54,6 +54,13 @@ BEGIN
     EXEC tSQLt.AssertEquals @Expected = 0, @Actual = @TablesUpdated;
     EXEC tSQLt.AssertEquals @Expected = 4, @Actual = @ColumnsAdded;
     EXEC tSQLt.AssertEquals @Expected = 0, @Actual = @ColumnsUpdated;
+
+    DECLARE @StoredCredential VARBINARY (MAX), @LegacyReference NVARCHAR (400);
+    SELECT @StoredCredential = [CredentialCiphertext], @LegacyReference = [CredentialRef]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    DECLARE @StoredCredentialHex VARCHAR (20) = sys.fn_varbintohexstr(@StoredCredential);
+    EXEC tSQLt.AssertEqualsString @Expected = '0xAABBCC', @Actual = @StoredCredentialHex;
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @LegacyReference;
 
     SELECT t.[SchemaName], t.[TableName], t.[LandingScope], c.[ColumnName], c.[DataType], c.[IsNullable], c.[OrdinalPosition], c.[IsKey]
     INTO #Actual
@@ -70,6 +77,36 @@ BEGIN
     EXEC tSQLt.AssertEqualsTable @Expected = '#Expected', @Actual = '#Actual';
 END;
 GO
+--[@tSQLt:NoTransaction]('SyncSourceTablesTests.Cleanup')
+CREATE PROCEDURE SyncSourceTablesTests.[test a failed synchronization does not retain the supplied credential]
+AS
+BEGIN
+    EXEC meta.AddSource @ClientCode = 'ACME', @SourceName = N'ExistingSource', @SourceType = 'SQL Server', @ConnectionName = N'CRM';
+    DECLARE @ConnectionId INT = (SELECT [ConnectionId] FROM cfg.Connection WHERE [ConnectionName] = N'CRM' AND [ClientId] = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME'));
+    DECLARE @Tables NVARCHAR (MAX) = N'[{"schemaName":"dbo","tableName":"Customers","landingScope":"COMMON","columns":[{"columnName":"Id","dataType":"int","isNullable":false,"ordinalPosition":1,"isPrimaryKey":true}]}]';
+    DECLARE @Failed BIT = 0;
+
+    BEGIN TRY
+        EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
+            @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader',
+            @ExpectedHasCredential = 0, @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0,
+            @CredentialCiphertext = 0xAABBCC, @NewSourceName = N'ExistingSource', @TablesJson = @Tables;
+    END TRY
+    BEGIN CATCH
+        SET @Failed = 1;
+    END CATCH;
+
+    IF @Failed = 0 EXEC tSQLt.Fail 'The duplicate source name was not rejected.';
+
+    DECLARE @StoredCredential VARBINARY (MAX), @LegacyReference NVARCHAR (400);
+    SELECT @StoredCredential = [CredentialCiphertext], @LegacyReference = [CredentialRef]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    DECLARE @StoredCredentialHex VARCHAR (20) = sys.fn_varbintohexstr(@StoredCredential);
+    EXEC tSQLt.AssertEqualsString @Expected = NULL, @Actual = @StoredCredentialHex;
+    EXEC tSQLt.AssertEqualsString @Expected = N'keyvault://maryam-dev/crm', @Actual = @LegacyReference;
+END;
+GO
 CREATE PROCEDURE SyncSourceTablesTests.[test an existing source receives new tables]
 AS
 BEGIN
@@ -81,7 +118,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @TablesAdded OUTPUT,
         @TablesUpdated = @TablesUpdated OUTPUT, @ColumnsAdded = @ColumnsAdded OUTPUT, @ColumnsUpdated = @ColumnsUpdated OUTPUT;
@@ -109,7 +146,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @ShopSourceId,
             @TablesJson = @Tables, @SourceId = @SourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -121,7 +158,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @WrongTypeSourceId,
             @TablesJson = @Tables, @SourceId = @SourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -133,7 +170,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @OtherSourceId,
             @TablesJson = @Tables, @SourceId = @SourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -158,7 +195,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'RollbackSource',
             @TablesJson = @Tables, @SourceId = @SourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -183,7 +220,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'SourceCRM',
         @TablesJson = @Tables, @SourceId = @SourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -196,7 +233,7 @@ BEGIN
     DECLARE @ResultSourceId INT;
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @ExistingSourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -228,7 +265,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -265,7 +302,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -297,7 +334,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
             @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -326,7 +363,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
             @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -355,7 +392,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -384,7 +421,7 @@ BEGIN
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -406,7 +443,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'changed-server', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'StaleSource',
             @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -430,7 +467,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'LongSource',
             @TablesJson = @TooLong, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -442,7 +479,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'CollisionSource',
             @TablesJson = @Collision, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -467,7 +504,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'EmptySource',
             @TablesJson = @Empty, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -479,7 +516,7 @@ BEGIN
     BEGIN TRY
         EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
             @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+            @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
             @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @NewSourceName = N'DupSource',
             @TablesJson = @Duplicate, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
             @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
@@ -507,7 +544,7 @@ BEGIN
     WAITFOR DELAY '00:00:00.200';
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
-        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedCredentialRef = N'keyvault://maryam-dev/crm',
+        @ExpectedAuthenticationMethod = 'Secret', @ExpectedLoginName = N'crm_reader', @ExpectedHasCredential = 0,
         @ExpectedRequiresEncryption = 1, @ExpectedAllowUntrustedCertificate = 0, @ExistingSourceId = @SourceId,
         @TablesJson = @Tables, @SourceId = @ResultSourceId OUTPUT, @TablesAdded = @A OUTPUT, @TablesUpdated = @B OUTPUT,
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;

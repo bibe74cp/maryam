@@ -17,7 +17,6 @@ export interface ConnectionFingerprintValues {
   databaseName: string | null;
   authenticationMethod: string | null;
   loginName: string | null;
-  credentialRef: string | null;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
 }
@@ -41,7 +40,6 @@ export function connectionFingerprint(input: ConnectionFingerprintValues): strin
     input.databaseName,
     input.authenticationMethod,
     input.loginName,
-    input.credentialRef,
     input.requiresEncryption,
     input.allowUntrustedCertificate,
   ]);

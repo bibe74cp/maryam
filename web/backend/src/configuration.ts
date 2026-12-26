@@ -47,7 +47,7 @@ export interface ConnectionRecord {
   authenticationMethod: string;
   // Set for Secret authentication only. Not a secret.
   loginName: string | null;
-  credentialRef: string | null;
+  hasCredential: boolean;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
   // null when the connection is untested.
@@ -97,7 +97,6 @@ export interface ConnectionValues {
   databaseName: string | null;
   authenticationMethod: string | null;
   loginName: string | null;
-  credentialRef: string | null;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
 }
@@ -137,14 +136,22 @@ export interface ConfigurationStore {
 
   listConnections(): Promise<ConnectionRecord[]>;
   getConnection(connectionId: number): Promise<ConnectionRecord | undefined>;
+  // Internal operation-only access; callers must not return ciphertext from an API.
+  getConnectionCredentialCiphertext(connectionId: number): Promise<Buffer | null>;
+  saveConnectionCredentialCiphertext(connectionId: number, credentialCiphertext: Buffer): Promise<void>;
   // Returns the new connection id.
-  addConnection(input: ConnectionInput): Promise<number>;
-  updateConnection(connectionId: number, input: ConnectionChange): Promise<void>;
+  addConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<number>;
+  updateConnection(connectionId: number, input: ConnectionChange, credentialCiphertext: Buffer | null): Promise<void>;
   deleteConnection(connectionId: number): Promise<void>;
   // Applies the rules of addConnection and raises the same errors, without recording anything.
-  validateConnection(input: ConnectionInput): Promise<void>;
+  validateConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<void>;
   // Replaces the latest test result of a saved connection. testedTs defaults to now.
-  recordConnectionTest(connectionId: number, outcome: TestOutcome, testedTs?: Date): Promise<void>;
+  recordConnectionTest(
+    connectionId: number,
+    outcome: TestOutcome,
+    testedTs?: Date,
+    credentialCiphertext?: Buffer | null,
+  ): Promise<void>;
 
   // Ordered by sort order.
   listEnvironments(): Promise<EnvironmentRecord[]>;

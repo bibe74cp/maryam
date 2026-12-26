@@ -120,8 +120,6 @@ export interface ConnectionFormValues {
   authenticationMethod: string;
   // The user name for Secret authentication. Not a secret.
   loginName: string;
-  // A reference such as keyvault://vault/secret, never a password or secret value.
-  credentialRef: string;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
 }
@@ -136,7 +134,6 @@ export function emptyConnectionForm(): ConnectionFormValues {
     databaseName: '',
     authenticationMethod: 'Secret',
     loginName: '',
-    credentialRef: '',
     requiresEncryption: true,
     allowUntrustedCertificate: false,
   };
@@ -152,7 +149,6 @@ export function connectionFormFromRecord(record: ConnectionRecord): ConnectionFo
     databaseName: record.databaseName ?? '',
     authenticationMethod: record.authenticationMethod,
     loginName: record.loginName ?? '',
-    credentialRef: record.credentialRef ?? '',
     requiresEncryption: record.requiresEncryption,
     allowUntrustedCertificate: record.allowUntrustedCertificate,
   };
@@ -174,7 +170,6 @@ export function connectionFormFromRequest(form: FormData): ConnectionFormValues 
     databaseName: fieldText(form, 'databaseName'),
     authenticationMethod: fieldText(form, 'authenticationMethod'),
     loginName: fieldText(form, 'loginName'),
-    credentialRef: fieldText(form, 'credentialRef'),
     requiresEncryption: fieldChecked(form, 'requiresEncryption'),
     allowUntrustedCertificate: fieldChecked(form, 'allowUntrustedCertificate'),
   };
@@ -193,7 +188,6 @@ export function connectionChange(values: ConnectionFormValues): ConnectionChange
     databaseName: emptyToNull(values.databaseName),
     authenticationMethod: values.authenticationMethod,
     loginName: emptyToNull(values.loginName),
-    credentialRef: emptyToNull(values.credentialRef),
     requiresEncryption: values.requiresEncryption,
     allowUntrustedCertificate: values.allowUntrustedCertificate,
   };
@@ -201,11 +195,6 @@ export function connectionChange(values: ConnectionFormValues): ConnectionChange
 
 export function connectionInput(values: ConnectionFormValues): ConnectionInput {
   return { clientCode: values.clientCode, ...connectionChange(values) };
-}
-
-// A rejected submission is shown again without the credential reference: it may have been a secret value.
-export function withoutCredentialRef(values: ConnectionFormValues): ConnectionFormValues {
-  return { ...values, credentialRef: '' };
 }
 
 export interface EnvironmentFormValues {

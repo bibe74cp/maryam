@@ -3,6 +3,7 @@ import { registerAuth, type AuthStore } from './auth.js';
 import { DEFAULT_SESSION_TTL_HOURS } from './config.js';
 import { registerConfigurationRoutes } from './configuration-routes.js';
 import type { ConfigurationStore } from './configuration.js';
+import type { CredentialCipher } from './credential-encryption.js';
 import { registerConnectionTestRoutes } from './connection-test-routes.js';
 import { createConnectionTester, type ConnectionTester } from './connection-test/tester.js';
 import type { DatabaseCheck } from './database.js';
@@ -11,19 +12,17 @@ import { registerSchemaDiscoveryRoutes } from './schema-discovery-routes.js';
 import { createSchemaDiscoverer } from './schema-discovery/discoverer.js';
 import type { SchemaDiscoverer } from './schema-discovery/types.js';
 import type { SchemaMetadataStore } from './schema-metadata.js';
-import { registerLocalSecretVaultRoutes } from './local-secret-vault-routes.js';
-import type { LocalSecretVault } from './local-secret-vault.js';
 
 export interface AppOptions {
   checkDatabase: DatabaseCheck;
   authStore: AuthStore;
   configurationStore: ConfigurationStore;
+  credentialCipher: CredentialCipher;
   // Opens real connections to client databases; tests pass a fake.
   connectionTester?: ConnectionTester;
   pendingTestResults?: PendingTestResults;
   schemaMetadataStore?: SchemaMetadataStore;
   schemaDiscoverer?: SchemaDiscoverer;
-  localSecretVault?: LocalSecretVault;
   // How long the database may take to answer before it counts as down.
   databaseTimeoutMs?: number;
   // Lifetime of a session in hours; see config.ts. Defaults to 8.
@@ -47,6 +46,7 @@ export function buildApp({
   checkDatabase,
   authStore,
   configurationStore,
+  credentialCipher,
   databaseTimeoutMs = 3000,
   sessionTtlHours = DEFAULT_SESSION_TTL_HOURS,
   logger = true,
@@ -54,7 +54,6 @@ export function buildApp({
   pendingTestResults = new PendingTestResults(),
   schemaMetadataStore,
   schemaDiscoverer = createSchemaDiscoverer(),
-  localSecretVault,
 }: AppOptions) {
   const app = Fastify({ logger });
 
@@ -83,20 +82,19 @@ export function buildApp({
   });
 
   registerAuth(app, { store: authStore, sessionTtlHours });
-  registerConfigurationRoutes(app, configurationStore, { pendingTestResults });
+  registerConfigurationRoutes(app, configurationStore, { pendingTestResults, credentialCipher });
   registerConnectionTestRoutes(app, {
     store: configurationStore,
     tester: connectionTester,
     pendingTestResults,
-    vault: localSecretVault,
+    credentialCipher,
   });
-  if (localSecretVault) registerLocalSecretVaultRoutes(app, localSecretVault, configurationStore);
   if (schemaMetadataStore) {
     registerSchemaDiscoveryRoutes(app, {
       store: configurationStore,
       metadataStore: schemaMetadataStore,
       discoverer: schemaDiscoverer,
-      vault: localSecretVault,
+      credentialCipher,
     });
   }
 

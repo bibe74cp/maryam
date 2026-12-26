@@ -125,13 +125,14 @@ test('table synchronization binds the saved connection, complete discovered payl
     databaseName: null,
     authenticationMethod: 'Secret',
     loginName: 'reader',
-    credentialRef: 'keyvault://test/crm',
+    hasCredential: false,
     requiresEncryption: true,
     allowUntrustedCertificate: false,
     lastTest: null,
   };
   const input: SyncSourceTablesInput = {
     connection,
+    credentialCiphertext: Buffer.from([1, 2, 3]),
     existingSourceId: null,
     newSourceName: 'CRM Source',
     tables: [
@@ -174,7 +175,8 @@ test('table synchronization binds the saved connection, complete discovered payl
   assert.equal(parameters?.get('ExpectedDatabaseName')?.value, null);
   assert.equal(parameters?.get('ExpectedAuthenticationMethod')?.value, 'Secret');
   assert.equal(parameters?.get('ExpectedLoginName')?.value, 'reader');
-  assert.equal(parameters?.get('ExpectedCredentialRef')?.value, 'keyvault://test/crm');
+  assert.deepEqual(parameters?.get('ExpectedHasCredential')?.value, false);
+  assert.deepEqual(parameters?.get('CredentialCiphertext')?.value, Buffer.from([1, 2, 3]));
   assert.equal(parameters?.get('ExpectedRequiresEncryption')?.value, true);
   assert.equal(parameters?.get('ExpectedAllowUntrustedCertificate')?.value, false);
   assert.equal(parameters?.get('ExistingSourceId')?.value, null);

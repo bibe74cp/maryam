@@ -1,5 +1,5 @@
--- How to reach a database of a client, for the warehouse or for a source. Secrets are never stored,
--- only a reference to where the secret is kept (for example keyvault://vault-name/secret-name).
+-- How to reach a database of a client, for the warehouse or for a source. Secret credentials are stored as
+-- application-encrypted bytes. CredentialRef is retained only as a legacy marker for existing rows.
 -- The latest test of the connection is kept in the LastTest* columns; they are cleared whenever a value used to
 -- reach the database changes.
 CREATE TABLE [cfg].[Connection]
@@ -11,6 +11,7 @@ CREATE TABLE [cfg].[Connection]
     [DatabaseName]              NVARCHAR (128) NULL,
     [AuthenticationMethod]      VARCHAR (20)   NOT NULL,
     [CredentialRef]             NVARCHAR (400) NULL,
+    [CredentialCiphertext]      VARBINARY (MAX) NULL,
     -- Script.PostDeployment.sql fills it for Secret rows recorded before it existed, before the checks below are
     -- verified against existing data.
     [LoginName]                 NVARCHAR (128) NULL,
@@ -33,10 +34,12 @@ CREATE TABLE [cfg].[Connection]
     CONSTRAINT [UQ_Connection_Connection_Client] UNIQUE ([ConnectionId], [ClientId]),
     -- Written as OR, in the form SQL Server stores it: with IN, sqlpackage sees a difference and recreates the constraint on every publish.
     CONSTRAINT [CK_Connection_AuthenticationMethod] CHECK ([AuthenticationMethod] = 'Secret' OR [AuthenticationMethod] = 'ManagedIdentity' OR [AuthenticationMethod] = 'Integrated'),
-    -- A credential reference is required exactly when the authentication needs a secret.
-    CONSTRAINT [CK_Connection_CredentialRef_Presence] CHECK (
-        ([AuthenticationMethod] = 'Secret' AND [CredentialRef] IS NOT NULL)
-        OR ([AuthenticationMethod] <> 'Secret' AND [CredentialRef] IS NULL)),
+    -- Secret connections have either a legacy reference or non-empty encrypted bytes, never both.
+    CONSTRAINT [CK_Connection_Credential_Presence] CHECK (
+        ([AuthenticationMethod] = 'Secret' AND (
+            ([CredentialCiphertext] IS NOT NULL AND DATALENGTH([CredentialCiphertext]) > 0 AND [CredentialRef] IS NULL)
+            OR ([CredentialCiphertext] IS NULL AND [CredentialRef] IS NOT NULL)))
+        OR ([AuthenticationMethod] <> 'Secret' AND [CredentialCiphertext] IS NULL AND [CredentialRef] IS NULL)),
     -- A reference looks like scheme://path and holds no spaces, so a password cannot be typed in its place.
     -- Written the way SQL Server stores it (no ranges, no parentheses), or sqlpackage recreates it on every publish.
     CONSTRAINT [CK_Connection_CredentialRef_Format] CHECK (

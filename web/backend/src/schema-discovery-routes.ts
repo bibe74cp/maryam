@@ -10,7 +10,7 @@ import {
   type JsonObject,
 } from './connection-fields.js';
 import { connectionOperationCredential } from './connection-operation-credential.js';
-import type { LocalSecretVault } from './local-secret-vault.js';
+import type { CredentialCipher } from './credential-encryption.js';
 import type { TestCredential } from './connection-test/types.js';
 import { connectionFingerprint } from './pending-test-results.js';
 import type { SchemaMetadataStore, SyncSelectedTable } from './schema-metadata.js';
@@ -148,12 +148,12 @@ export interface SchemaDiscoveryRouteOptions {
   store: ConfigurationStore;
   metadataStore: SchemaMetadataStore;
   discoverer: SchemaDiscoverer;
-  vault?: LocalSecretVault;
+  credentialCipher: CredentialCipher;
 }
 
 export function registerSchemaDiscoveryRoutes(
   app: FastifyInstance,
-  { store, metadataStore, discoverer, vault }: SchemaDiscoveryRouteOptions,
+  { store, metadataStore, discoverer, credentialCipher }: SchemaDiscoveryRouteOptions,
 ): void {
   app.get('/api/connections/:connectionId/sources', async (request, reply) => {
     const { connectionId } = request.params as { connectionId: string };
@@ -172,10 +172,9 @@ export function registerSchemaDiscoveryRoutes(
 
     const body = jsonBody(request);
     const parsedCredential = await connectionOperationCredential(
-      vault,
-      record.connectionName,
-      record.authenticationMethod,
-      record.credentialRef,
+      credentialCipher,
+      store,
+      record,
       body,
       'schema discovery',
     );
@@ -183,6 +182,13 @@ export function registerSchemaDiscoveryRoutes(
 
     const outcome = await discoverer(connectionTarget(record), parsedCredential.credential);
     logOperation(request, 'schema discovery', id, outcome.succeeded ? 'Succeeded' : outcome.category, started);
+    if (outcome.succeeded && parsedCredential.credentialCiphertext !== null) {
+      try {
+        await store.saveConnectionCredentialCiphertext(id, parsedCredential.credentialCiphertext);
+      } catch (error) {
+        return replyWithMappedError(reply, error);
+      }
+    }
     return discoveryReply(reply, record, outcome);
   });
 
@@ -196,10 +202,9 @@ export function registerSchemaDiscoveryRoutes(
 
     const body = jsonBody(request);
     const parsedCredential = await connectionOperationCredential(
-      vault,
-      record.connectionName,
-      record.authenticationMethod,
-      record.credentialRef,
+      credentialCipher,
+      store,
+      record,
       body,
       'schema discovery',
     );
@@ -300,6 +305,7 @@ export function registerSchemaDiscoveryRoutes(
     try {
       const result = await metadataStore.syncSourceTables({
         connection: record,
+        credentialCiphertext: parsedCredential.credentialCiphertext,
         existingSourceId: parsedSourceId.value,
         newSourceName: parsedNewSource.value,
         tables: selectedTables,

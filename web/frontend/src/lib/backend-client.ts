@@ -14,7 +14,6 @@ import type {
   SchemaSyncResult,
   EnvironmentChange,
   EnvironmentRecord,
-  LocalSecretMetadata,
   ServerChange,
   ServerInput,
   ServerRecord,
@@ -62,8 +61,15 @@ export interface BackendClient {
 
   listConnections(): Promise<ApiResult<ConnectionRecord[]>>;
   getConnection(connectionId: number): Promise<ApiResult<ConnectionRecord>>;
-  createConnection(input: ConnectionInput): Promise<ApiResult<ConnectionRecord>>;
-  updateConnection(connectionId: number, input: ConnectionChange): Promise<ApiResult<ConnectionRecord>>;
+  createConnection(
+    input: ConnectionInput,
+    credential?: Pick<TestCredentialFields, 'password'>,
+  ): Promise<ApiResult<ConnectionRecord>>;
+  updateConnection(
+    connectionId: number,
+    input: ConnectionChange,
+    credential?: Pick<TestCredentialFields, 'password'>,
+  ): Promise<ApiResult<ConnectionRecord>>;
   deleteConnection(connectionId: number): Promise<ApiResult<{ ok: true }>>;
   // Tests values that have not been saved: nothing is stored. The credential is sent once and never kept.
   testUnsavedConnection(input: ConnectionInput, credential: TestCredentialFields): Promise<ApiResult<UnsavedTestResult>>;
@@ -75,10 +81,6 @@ export interface BackendClient {
     credential: TestCredentialFields,
   ): Promise<ApiResult<SchemaDiscoveryResponse>>;
   syncConnectionSchema(connectionId: number, input: SchemaSyncRequest): Promise<ApiResult<SchemaSyncResult>>;
-
-  listVaultSecrets(): Promise<ApiResult<LocalSecretMetadata[]>>;
-  saveVaultSecret(name: string, value: string): Promise<ApiResult<LocalSecretMetadata>>;
-  deleteVaultSecret(name: string): Promise<ApiResult<{ ok: true }>>;
 
   listEnvironments(): Promise<ApiResult<EnvironmentRecord[]>>;
   getEnvironment(environmentCode: string): Promise<ApiResult<EnvironmentRecord>>;
@@ -189,8 +191,10 @@ export function createBackendClient(
 
     listConnections: () => request<ConnectionRecord[]>('GET', '/api/connections'),
     getConnection: (connectionId) => request<ConnectionRecord>('GET', `/api/connections/${connectionId}`),
-    createConnection: (input) => request<ConnectionRecord>('POST', '/api/connections', input),
-    updateConnection: (connectionId, input) => request<ConnectionRecord>('PUT', `/api/connections/${connectionId}`, input),
+    createConnection: (input, credential) =>
+      request<ConnectionRecord>('POST', '/api/connections', { ...input, ...credential }),
+    updateConnection: (connectionId, input, credential) =>
+      request<ConnectionRecord>('PUT', `/api/connections/${connectionId}`, { ...input, ...credential }),
     deleteConnection: (connectionId) => request<{ ok: true }>('DELETE', `/api/connections/${connectionId}`),
     testUnsavedConnection: (input, credential) =>
       request<UnsavedTestResult>('POST', '/api/connections/test', { ...input, ...credential }, CONNECTION_TEST_TIMEOUT_MS),
@@ -212,12 +216,6 @@ export function createBackendClient(
         input,
         SCHEMA_SYNC_TIMEOUT_MS,
       ),
-
-    listVaultSecrets: () => request<LocalSecretMetadata[]>('GET', '/api/vault/secrets'),
-    saveVaultSecret: (name, value) =>
-      request<LocalSecretMetadata>('PUT', `/api/vault/secrets/${encodeURIComponent(name)}`, { value }),
-    deleteVaultSecret: (name) =>
-      request<{ ok: true }>('DELETE', `/api/vault/secrets/${encodeURIComponent(name)}`),
 
     listEnvironments: () => request<EnvironmentRecord[]>('GET', '/api/environments'),
     getEnvironment: (environmentCode) =>

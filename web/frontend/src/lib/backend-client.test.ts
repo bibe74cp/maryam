@@ -166,7 +166,6 @@ test('connection tests post the values and the credential once, with a longer ti
     databaseName: null,
     authenticationMethod: 'Secret',
     loginName: 'sa',
-    credentialRef: 'env://SA',
     requiresEncryption: true,
     allowUntrustedCertificate: true,
   };
@@ -179,6 +178,41 @@ test('connection tests post the values and the credential once, with a longer ti
   await client.testSavedConnection(12, { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
   assert.equal(fake.calls[1].url, 'http://backend:3000/api/connections/12/test');
   assert.deepEqual(JSON.parse(fake.calls[1].body ?? 'null'), { domain: 'CORP', windowsUserName: 'alice', password: 'x' });
+});
+
+test('connection save requests send a transient password and return credential presence only', async () => {
+  const response = {
+    connectionId: 12,
+    connectionName: 'crm',
+    authenticationMethod: 'Secret',
+    hasCredential: true,
+  };
+  const fake = fakeFetch(200, response);
+  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', fake.fetchImpl);
+  const input = {
+    clientCode: 'acme',
+    connectionName: 'crm',
+    databaseEngine: 'PostgreSQL',
+    serverName: 'pg-acme-01',
+    port: null,
+    databaseName: null,
+    authenticationMethod: 'Secret',
+    loginName: 'crm_reader',
+    requiresEncryption: true,
+    allowUntrustedCertificate: false,
+  };
+
+  assert.deepEqual(await client.createConnection(input, { password: 'transient-password' }), {
+    ok: true,
+    value: response,
+  });
+  assert.deepEqual(JSON.parse(fake.calls[0]?.body ?? 'null'), {
+    ...input,
+    password: 'transient-password',
+  });
+  assert.equal('credentialRef' in response, false);
+  assert.equal('password' in response, false);
+  assert.equal('credentialCiphertext' in response, false);
 });
 
 test('schema source, discovery and sync methods forward session and request data without retaining credentials', async () => {
@@ -238,30 +272,4 @@ test('schema discovery and synchronization requests use bounded extended timeout
 
   assert.deepEqual(timeoutValues, [35_000, 45_000]);
   assert.ok(fake.calls.every((call) => call.signal instanceof AbortSignal));
-});
-
-test('vault methods list metadata, save values once and delete an encoded name', async () => {
-  const metadata = { name: 'crm-reader', reference: 'keyvault://maryam-local/crm-reader' };
-  const list = fakeFetch(200, [metadata]);
-  const save = fakeFetch(200, metadata);
-  const remove = fakeFetch(200, { ok: true });
-  const client = createBackendClient('http://backend:3000', 'maryam_session=abc', list.fetchImpl);
-  assert.deepEqual(await client.listVaultSecrets(), { ok: true, value: [metadata] });
-
-  const saveClient = createBackendClient('http://backend:3000', 'maryam_session=abc', save.fetchImpl);
-  assert.deepEqual(await saveClient.saveVaultSecret('crm-reader', 'vault-only-value'), { ok: true, value: metadata });
-
-  const deleteClient = createBackendClient('http://backend:3000', 'maryam_session=abc', remove.fetchImpl);
-  assert.deepEqual(await deleteClient.deleteVaultSecret('crm reader'), { ok: true, value: { ok: true } });
-  assert.deepEqual(
-    [list, save, remove].map(({ calls }) => calls[0]).map(({ url, method, headers }) => ({ url, method, cookie: headers.cookie })),
-    [
-      { url: 'http://backend:3000/api/vault/secrets', method: 'GET', cookie: 'maryam_session=abc' },
-      { url: 'http://backend:3000/api/vault/secrets/crm-reader', method: 'PUT', cookie: 'maryam_session=abc' },
-      { url: 'http://backend:3000/api/vault/secrets/crm%20reader', method: 'DELETE', cookie: 'maryam_session=abc' },
-    ],
-  );
-  assert.deepEqual(JSON.parse(save.calls[0]?.body ?? 'null'), { value: 'vault-only-value' });
-  assert.equal(list.calls[0]?.body, undefined);
-  assert.equal(remove.calls[0]?.body, undefined);
 });

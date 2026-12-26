@@ -1,12 +1,11 @@
 // The connection wizard: four steps rendered by one page (/connections/new), with the non-secret values of the
-// other steps carried as hidden fields. The test credential (password, or domain account for Integrated) is
-// rendered only on the review step, sent once to the backend and never carried, re-rendered or stored.
+// other steps carried as hidden fields. Operation credentials are rendered only on the review step, sent once to
+// the backend and never carried or re-rendered.
 
 import { AUTHENTICATION_METHODS_BY_ENGINE, DATABASE_ENGINES, type TestCredentialFields, type TestOutcome } from './configuration.ts';
 import { connectionFormFromRequest, emptyConnectionForm, type ConnectionFormValues } from './crud-forms.ts';
 import { fieldRaw, fieldText } from './forms.ts';
 import { failureCategoryLabel } from './options.ts';
-import { credentialReferenceFromForm } from './vault.ts';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -21,11 +20,11 @@ export const WIZARD_STEPS: readonly { step: WizardStep; title: string }[] = [
 export const STEP_FIELDS: Record<WizardStep, readonly (keyof ConnectionFormValues)[]> = {
   1: ['clientCode', 'connectionName', 'databaseEngine'],
   2: ['serverName', 'port', 'databaseName', 'requiresEncryption', 'allowUntrustedCertificate'],
-  3: ['authenticationMethod', 'loginName', 'credentialRef'],
+  3: ['authenticationMethod', 'loginName'],
   4: [],
 };
 
-// The fields that hold a test credential. They never appear in a carried or re-rendered value set.
+// The fields that hold transient operation credentials. They never appear in a carried or re-rendered value set.
 export const TEST_CREDENTIAL_FIELDS = ['password', 'domain', 'windowsUserName'] as const;
 
 export type WizardAction = { kind: 'next' } | { kind: 'back' } | { kind: 'test' } | { kind: 'save' } | { kind: 'goto'; step: WizardStep };
@@ -54,7 +53,6 @@ export function wizardValuesFromRequest(form: FormData): ConnectionFormValues {
   return withoutTestCredential({
     ...values,
     databaseEngine: values.databaseEngine || 'SQL Server',
-    credentialRef: credentialReferenceFromForm(form, values.credentialRef),
   });
 }
 
@@ -83,10 +81,9 @@ export function allowedMethods(engine: string): readonly string[] {
   return AUTHENTICATION_METHODS_BY_ENGINE[engine] ?? AUTHENTICATION_METHODS_BY_ENGINE['SQL Server'] ?? [];
 }
 
-// The login name and credential reference belong to Secret authentication only, and are refused for the other
-// methods; once another method is chosen, they are dropped instead of being sent and refused.
+// The login name belongs to Secret authentication only, and is refused for the other methods.
 export function normalizeForMethod(values: ConnectionFormValues): ConnectionFormValues {
-  return values.authenticationMethod === 'Secret' ? values : { ...values, loginName: '', credentialRef: '' };
+  return values.authenticationMethod === 'Secret' ? values : { ...values, loginName: '' };
 }
 
 export interface StepProblem {
@@ -114,9 +111,6 @@ export function checkStep(step: WizardStep, values: ConnectionFormValues): StepP
       step,
       message: `Authentication method '${values.authenticationMethod}' is not allowed for ${values.databaseEngine}. Choose one of the methods offered.`,
     };
-  }
-  if (step === 3 && values.authenticationMethod === 'Secret' && values.credentialRef.trim() === '') {
-    return { step, message: 'Select a saved local secret or enter a credential reference.' };
   }
   return undefined;
 }

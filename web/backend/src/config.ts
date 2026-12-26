@@ -1,3 +1,5 @@
+import { parseCredentialEncryptionKey } from './credential-encryption.js';
+
 // Settings come from the environment, which docker-compose.yml fills from the same .env as the database.
 export interface DatabaseConfig {
   host: string;
@@ -15,6 +17,10 @@ export function readDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Databa
     password: env.DB_PASSWORD ?? '',
     database: env.DB_NAME ?? 'Maryam',
   };
+}
+
+export function readCredentialEncryptionKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  return parseCredentialEncryptionKey(env.CONNECTION_CREDENTIAL_ENCRYPTION_KEY);
 }
 
 export const DEFAULT_SESSION_TTL_HOURS = 8;

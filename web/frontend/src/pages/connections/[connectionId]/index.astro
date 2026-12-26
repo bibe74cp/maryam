@@ -13,7 +13,6 @@ import type { ConnectionRecord, TestOutcome } from '../../../lib/configuration.t
 import { isTestable } from '../../../lib/connection-display.ts';
 import { credentialFieldsFor, testCredentialFromRequest } from '../../../lib/connection-wizard.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
-import { isLocalVaultReference } from '../../../lib/vault.ts';
 import { authenticationMethodLabel, defaultPort } from '../../../lib/options.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 
@@ -57,7 +56,7 @@ if (connectionId !== undefined) {
 const notFound = connectionId === undefined || (record === undefined && error === undefined);
 if (notFound) Astro.response.status = 404;
 const credentialFields = record ? credentialFieldsFor(record.authenticationMethod) : [];
-const usesLocalVaultSecret = record?.authenticationMethod === 'Secret' && isLocalVaultReference(record.credentialRef);
+const usesSavedCredential = record?.authenticationMethod === 'Secret' && record.hasCredential;
 const port = record ? defaultPort(record.databaseEngine) : undefined;
 ---
 
@@ -120,7 +119,16 @@ const port = record ? defaultPort(record.databaseEngine) : undefined;
           />
           <DetailRow label="Authentication method" value={authenticationMethodLabel(record.authenticationMethod)} />
           <DetailRow label="Login name" value={record.loginName} empty="Not used" />
-          <DetailRow label="Credential reference" value={record.credentialRef} empty="Not used" />
+          <DetailRow
+            label="Credential status"
+            value={
+              record.authenticationMethod !== 'Secret'
+                ? 'Not used'
+                : record.hasCredential
+                  ? 'Saved encrypted'
+                  : 'Password required for each operation'
+            }
+          />
         </dl>
 
         <h2 class="mt-8 text-lg font-semibold tracking-tight">Latest test</h2>
@@ -133,8 +141,8 @@ const port = record ? defaultPort(record.databaseEngine) : undefined;
           <form method="post" action={connectionPaths.detail(record.connectionId)} class="mt-3 space-y-4" data-test-form>
             <p class="text-sm text-muted">
               Connects from the Maryam backend with the values above and only reads the server version; the result
-              replaces the latest test. A configured local secret is resolved automatically. Any password you type is
-              used for this test only and never stored.
+              replaces the latest test. A saved encrypted password is used automatically when available. A password
+              entered here replaces it for this test and is retained only if the test succeeds.
             </p>
             <FormError message={testError} />
             {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
@@ -144,9 +152,9 @@ const port = record ? defaultPort(record.databaseEngine) : undefined;
             {credentialFields.includes('password') && (
               <PasswordField
                 name="password"
-                label={usesLocalVaultSecret ? 'Password fallback (optional)' : 'Password'}
-                required={!usesLocalVaultSecret}
-                hint={usesLocalVaultSecret ? 'Used only if the saved local secret cannot be resolved.' : undefined}
+                label={usesSavedCredential ? 'Replacement password (optional)' : 'Password'}
+                required={!usesSavedCredential}
+                hint={usesSavedCredential ? 'Leave blank to use the saved encrypted password.' : undefined}
               />
             )}
             <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">

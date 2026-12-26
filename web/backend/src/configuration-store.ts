@@ -51,7 +51,7 @@ interface ConnectionRow {
   DatabaseName: string | null;
   AuthenticationMethod: string;
   LoginName: string | null;
-  CredentialRef: string | null;
+  HasCredential: boolean;
   RequiresEncryption: boolean;
   AllowUntrustedCertificate: boolean;
   LastTestedTs: Date | null;
@@ -71,7 +71,8 @@ const SERVER_COLUMNS = 's.ClientId, c.ClientCode, s.ServerName';
 const DATABASE_COLUMNS = 'd.DatabaseId, d.ClientId, c.ClientCode, d.DatabaseName, d.DatabaseRole, d.EnvironmentCode';
 const CONNECTION_COLUMNS =
   'cn.ConnectionId, cn.ClientId, c.ClientCode, cn.ConnectionName, cn.DatabaseEngine, cn.ServerName, cn.Port, cn.DatabaseName, ' +
-  'cn.AuthenticationMethod, cn.LoginName, cn.CredentialRef, cn.RequiresEncryption, cn.AllowUntrustedCertificate, ' +
+  'cn.AuthenticationMethod, cn.LoginName, CONVERT(BIT, CASE WHEN cn.CredentialCiphertext IS NULL THEN 0 ELSE 1 END) AS HasCredential, ' +
+  'cn.RequiresEncryption, cn.AllowUntrustedCertificate, ' +
   'cn.LastTestedTs, cn.LastTestStatus, cn.LastTestFailureCategory, cn.LastTestMessage';
 
 function toClient(row: ClientRow): Client {
@@ -105,7 +106,7 @@ function toConnection(row: ConnectionRow): ConnectionRecord {
     databaseName: row.DatabaseName,
     authenticationMethod: row.AuthenticationMethod,
     loginName: row.LoginName,
-    credentialRef: row.CredentialRef,
+    hasCredential: row.HasCredential,
     requiresEncryption: row.RequiresEncryption,
     allowUntrustedCertificate: row.AllowUntrustedCertificate,
     lastTest:
@@ -131,7 +132,6 @@ function bindConnectionValues(request: sql.Request, input: ConnectionValues): sq
     .input('DatabaseName', sql.NVarChar(128), input.databaseName)
     .input('AuthenticationMethod', sql.VarChar(20), input.authenticationMethod)
     .input('LoginName', sql.NVarChar(128), input.loginName)
-    .input('CredentialRef', sql.NVarChar(400), input.credentialRef)
     .input('RequiresEncryption', sql.Bit, input.requiresEncryption)
     .input('AllowUntrustedCertificate', sql.Bit, input.allowUntrustedCertificate);
 }
@@ -287,31 +287,69 @@ export function createSqlConfigurationStore(pool: DatabasePool): ConfigurationSt
       return row && toConnection(row);
     },
 
-    async addConnection(input: ConnectionInput): Promise<number> {
+    async getConnectionCredentialCiphertext(connectionId: number): Promise<Buffer | null> {
+      const row = await query<{ CredentialCiphertext: Buffer | null }>(
+        `SELECT [CredentialCiphertext] FROM [cfg].[Connection] WHERE [ConnectionId] = @ConnectionId`,
+        (request) => request.input('ConnectionId', sql.Int, connectionId),
+      );
+      if (!row) return null;
+      if (row.CredentialCiphertext !== null && !Buffer.isBuffer(row.CredentialCiphertext)) {
+        throw new Error('Connection credential query returned an invalid ciphertext value.');
+      }
+      return row.CredentialCiphertext;
+    },
+
+    async saveConnectionCredentialCiphertext(connectionId: number, credentialCiphertext: Buffer): Promise<void> {
+      await execute('cfg.SaveConnectionCredential', (request) =>
+        request
+          .input('ConnectionId', sql.Int, connectionId)
+          .input('CredentialCiphertext', sql.VarBinary(sql.MAX), credentialCiphertext),
+      );
+    },
+
+    async addConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<number> {
       const result = await execute('cfg.AddConnection', (request) =>
-        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input).output('ConnectionId', sql.Int),
+        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input)
+          .input('CredentialCiphertext', sql.VarBinary(sql.MAX), credentialCiphertext)
+          .output('ConnectionId', sql.Int),
       );
       return result.output.ConnectionId as number;
     },
 
-    async updateConnection(connectionId: number, input: ConnectionChange): Promise<void> {
-      await execute('cfg.UpdateConnection', (request) => bindConnectionValues(request.input('ConnectionId', sql.Int, connectionId), input));
-    },
-
-    async validateConnection(input: ConnectionInput): Promise<void> {
-      await execute('cfg.ValidateConnection', (request) =>
-        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input),
+    async updateConnection(connectionId: number, input: ConnectionChange, credentialCiphertext: Buffer | null): Promise<void> {
+      await execute('cfg.UpdateConnection', (request) =>
+        bindConnectionValues(request.input('ConnectionId', sql.Int, connectionId), input).input(
+          'CredentialCiphertext',
+          sql.VarBinary(sql.MAX),
+          credentialCiphertext,
+        ),
       );
     },
 
-    async recordConnectionTest(connectionId: number, outcome: TestOutcome, testedTs?: Date): Promise<void> {
+    async validateConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<void> {
+      await execute('cfg.ValidateConnection', (request) =>
+        bindConnectionValues(request.input('ClientCode', sql.VarChar(30), input.clientCode), input).input(
+          'CredentialCiphertext',
+          sql.VarBinary(sql.MAX),
+          credentialCiphertext,
+        ),
+      );
+    },
+
+    async recordConnectionTest(
+      connectionId: number,
+      outcome: TestOutcome,
+      testedTs?: Date,
+      credentialCiphertext?: Buffer | null,
+    ): Promise<void> {
       await execute('cfg.RecordConnectionTest', (request) =>
         request
           .input('ConnectionId', sql.Int, connectionId)
           .input('Succeeded', sql.Bit, outcome.succeeded)
           .input('FailureCategory', sql.VarChar(30), outcome.succeeded ? null : outcome.category)
           .input('Message', sql.NVarChar(400), outcome.succeeded ? outcome.serverVersion : outcome.message)
-          .input('TestedTs', sql.DateTime2(0), testedTs ?? null),
+          .input('TestedTs', sql.DateTime2(0), testedTs ?? null)
+          .input('CredentialCiphertext', sql.VarBinary(sql.MAX), credentialCiphertext ?? null),
       );
     },
 

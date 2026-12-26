@@ -60,6 +60,11 @@ function Get-FreePort {
 $password = 'Verif1cation!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 # The password of the postgres-test container, the PostgreSQL target of the connection tests.
 $postgresPassword = 'Verif1cationPg!' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$keyBytes = New-Object byte[] 32
+$keyGenerator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$keyGenerator.GetBytes($keyBytes)
+$keyGenerator.Dispose()
+$script:credentialEncryptionKey = ([BitConverter]::ToString($keyBytes)).Replace('-', '').ToLowerInvariant()
 $ports = @{ MSSQL_PORT = Get-FreePort; BACKEND_PORT = Get-FreePort; FRONTEND_PORT = Get-FreePort }
 $database = 'Maryam'
 $script:settingsCounter = 0
@@ -77,7 +82,12 @@ function New-Settings([hashtable] $Values) {
 }
 
 function Get-Settings([hashtable] $Override = @{}) {
-    $values = @{ MSSQL_SA_PASSWORD = $password; ACCEPT_EULA = $eula; POSTGRES_TEST_PASSWORD = $postgresPassword } + $ports
+    $values = @{
+        MSSQL_SA_PASSWORD = $password
+        ACCEPT_EULA = $eula
+        POSTGRES_TEST_PASSWORD = $postgresPassword
+        CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $script:credentialEncryptionKey
+    } + $ports
     foreach ($key in $Override.Keys) { $values[$key] = $Override[$key] }
     return New-Settings $values
 }
@@ -317,6 +327,8 @@ function Start-PostgresTarget {
 
 # Every page body the connection checks received, to show that no password was ever sent back.
 $script:connectionBodies = [System.Collections.Generic.List[string]]::new()
+$script:connectionPasswords = @()
+$script:credentialConnectionId = $null
 
 # The hidden fields a wizard page carries (the step and the values of the other steps).
 function Get-HiddenFields([string] $Html) {
@@ -856,7 +868,7 @@ services:
         $null = Send-Form "clients/$clientId/delete"
     }
 
-    Test-Case 'a connection is created through the wizard, viewed, edited and deleted, and a secret value is refused' {
+    Test-Case 'a Secret connection stores an encrypted password and never exposes it' {
         Ensure-Stack
         $clientCode = New-Code 'CXCLI'
         $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
@@ -867,31 +879,38 @@ services:
         Assert-True ($createdServer.Status -eq 303) "Creating the server of the connection should redirect, got $($createdServer.Status)."
         $databaseName = New-Code 'DB'
         $connectionName = New-Code 'CX'
-        $secret = 'password123'
+        $secret = 'Secret-Cx-' + [guid]::NewGuid().ToString('N')
         $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' } `
             @{ serverName = $serverName; port = ''; databaseName = $databaseName; requiresEncryption = 'true' } `
-            @{ authenticationMethod = 'Secret'; loginName = 'reader'; credentialRef = $secret }
-        # The secret value is refused on save, shown on the step that owns it, and never sent back.
-        $refused = Send-WizardStep $review 'save'
-        Assert-FormError $refused "The credential reference of connection '$connectionName' must be a reference such as keyvault://vault/secret, not a secret value."
-        Assert-True ((Get-WizardStep $refused.Body) -eq 3) 'A rejected credential reference should be shown on the authentication step.'
-        Assert-True (-not $refused.Body.Contains($secret)) 'The rejected secret value must not be shown again on the form.'
-        $credentialRef = 'keyvault://maryam-verify/connection'
-        $review = Send-WizardStep $refused 'next' @{ authenticationMethod = 'Secret'; loginName = 'reader'; credentialRef = $credentialRef }
-        Assert-True ((Get-WizardStep $review.Body) -eq 4) 'The corrected values should lead to the review step.'
-        $created = Send-WizardStep $review 'save'
+            @{ authenticationMethod = 'Secret'; loginName = 'reader' }
+        $missingCredential = Send-WizardStep $review 'save'
+        Assert-FormError $missingCredential "Connection '$connectionName' needs an encrypted credential"
+        $script:connectionPasswords += $secret
+        $created = Send-WizardStep $review 'save' @{ password = $secret }
         Assert-True ($created.Status -eq 303) "Saving a connection should redirect to its page, got $($created.Status): $(Get-Alert $created.Body)"
         $connectionId = if ($created.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
         Assert-True ($connectionId -ne '') "The redirect should point at the new connection, got $($created.Location)."
+        $script:credentialConnectionId = [int]$connectionId
         $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ($detail.Status -eq 200 -and $detail.Body -match 'data-record="connection"' -and $detail.Body.Contains($connectionName)) 'The connection page should show the record.'
-        Assert-True ($detail.Body.Contains($credentialRef)) 'The connection page should show the credential reference.'
+        Assert-True ($detail.Body -match 'Credential status[\s\S]*Saved encrypted') 'The connection page should report that a password is saved without showing it.'
+        Assert-True (-not $detail.Body.Contains($secret) -and $detail.Body -notmatch 'credentialCiphertext|credentialRef') 'The connection page must not expose its password, ciphertext, or legacy reference.'
+        $storedCredential = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NOT NULL AND DATALENGTH([CredentialCiphertext]) > 0 THEN 'encrypted' ELSE 'missing' END, '|', CASE WHEN [CredentialRef] IS NULL THEN 'no-reference' ELSE 'reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($storedCredential[0] -eq 'encrypted|no-reference') 'The database should contain ciphertext and no credential reference.'
+        $session = $script:sessions[$ports.FRONTEND_PORT]
+        $apiRecord = Get-Http "http://127.0.0.1:$($ports.BACKEND_PORT)/api/connections/$connectionId" -Cookie $session
+        Assert-True ($apiRecord.Status -eq 200) "The connection API should return a record, got $($apiRecord.Status)."
+        $apiJson = $apiRecord.Body | ConvertFrom-Json
+        Assert-True ($apiJson.hasCredential -eq $true -and $apiRecord.Body -notmatch 'credentialCiphertext|credentialRef' -and -not $apiRecord.Body.Contains($secret)) 'The connection API should expose credential presence only, never password or ciphertext.'
+        $script:connectionBodies.Add($detail.Body)
         Assert-True ((Get-LatestTestState $detail.Body) -eq 'untested') 'A connection saved without a test should say it has not been tested.'
         $list = Get-Http (Get-FrontendPageUrl 'connections')
         Assert-True ($list.Status -eq 200 -and $list.Body -match ('data-connection-id="' + $connectionId + '"')) 'The connection should be listed.'
         $renamed = New-Code 'CX'
-        $saved = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $renamed; databaseEngine = 'SQL Server'; serverName = $serverName; port = ''; databaseName = $databaseName; authenticationMethod = 'ManagedIdentity'; loginName = ''; credentialRef = ''; requiresEncryption = 'on' }
+        $saved = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $renamed; databaseEngine = 'SQL Server'; serverName = $serverName; port = ''; databaseName = $databaseName; authenticationMethod = 'ManagedIdentity'; loginName = ''; requiresEncryption = 'on' }
         Assert-True ($saved.Status -eq 303 -and $saved.Location -eq "/connections/$connectionId") "Saving the connection should redirect back, got $($saved.Status) $($saved.Location): $(Get-Alert $saved.Body)"
+        $clearedCredential = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NULL THEN 'cleared' ELSE 'present' END, '|', CASE WHEN [CredentialRef] IS NULL THEN 'no-reference' ELSE 'reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($clearedCredential[0] -eq 'cleared|no-reference') 'Switching away from Secret authentication should clear the ciphertext.'
         $editedDetail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ($editedDetail.Body.Contains($renamed) -and $editedDetail.Body.Contains('ManagedIdentity')) 'The connection page should show the new name and authentication method.'
         Assert-True ($editedDetail.Body -match 'data-not-testable') 'A managed identity connection page should say it cannot be tested yet.'
@@ -904,7 +923,7 @@ services:
         $null = Send-Form "clients/$clientId/delete"
     }
 
-    Test-Case 'a SQL Server connection is walked forward and back, tested before saving, and saved with the success' {
+    Test-Case 'a SQL Server connection reuses its encrypted password after backend restart and rejects a wrong key' {
         Ensure-Stack
         $clientCode = New-Code 'CXSQL'
         $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
@@ -917,7 +936,7 @@ services:
         Assert-True ((Get-WizardStep $page.Body) -eq 3) 'Step 2 should lead to the authentication step.'
         Assert-True ($page.Body -match 'value="Integrated"') 'SQL Server should offer integrated authentication.'
         # Back to step 2 and forward again: every value is kept.
-        $page = Send-WizardStep $page 'back' @{ authenticationMethod = 'Secret'; loginName = 'sa'; credentialRef = 'env://MSSQL_SA_PASSWORD' }
+        $page = Send-WizardStep $page 'back' @{ authenticationMethod = 'Secret'; loginName = 'sa' }
         Assert-True ((Get-WizardStep $page.Body) -eq 2) 'Back should return to step 2.'
         Assert-True ($page.Body -match 'name="serverName"[^>]*value="sqlserver"') 'Going back should keep the server name.'
         Assert-True ((Get-HiddenFields $page.Body)['loginName'] -eq 'sa') 'Going back should carry the login name of step 3.'
@@ -926,7 +945,7 @@ services:
         $page = Send-WizardStep $page 'next' @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' }
         $page = Send-WizardStep $page 'next' @{ serverName = 'sqlserver'; port = ''; databaseName = 'master'; requiresEncryption = 'true'; allowUntrustedCertificate = 'true' }
         Assert-True ($page.Body -match 'name="loginName"[^>]*value="sa"') 'Forward again should show the login name typed before.'
-        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = 'sa'; credentialRef = 'env://MSSQL_SA_PASSWORD' }
+        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = 'sa' }
         Assert-True ((Get-WizardStep $review.Body) -eq 4) 'Step 3 should lead to the review step.'
         Assert-True ($review.Body -match 'saved as untested') 'Before a test the review step should say the connection would be saved untested.'
         $tested = Send-WizardStep $review 'test' @{ password = $password }
@@ -935,15 +954,59 @@ services:
         Assert-True ($tested.Body -match 'Microsoft SQL Server') 'The successful test should show the server version.'
         Assert-True ((Get-WizardStep $tested.Body) -eq 4) 'The test should stay on the review step.'
         Assert-PasswordFieldEmpty $tested.Body
-        $saved = Send-WizardStep $tested 'save'
+        $saved = Send-WizardStep $tested 'save' @{ password = $password }
         Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving after the test should open the connection, got $($saved.Status): $(Get-Alert $saved.Body)"
         $connectionId = $Matches[1]
+        $script:credentialConnectionId = [int]$connectionId
+        $script:connectionPasswords += $password
         $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         $script:connectionBodies.Add($detail.Body)
+        Assert-True ($detail.Body -match 'Credential status[\s\S]*Saved encrypted') 'The saved connection should indicate that its credential is encrypted.'
+        $cipherState = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NOT NULL THEN 'encrypted' ELSE 'missing' END, '|', CASE WHEN [CredentialRef] IS NULL THEN 'no-reference' ELSE 'reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($cipherState[0] -eq 'encrypted|no-reference') 'Saving after a successful test should persist ciphertext and clear the legacy reference.'
         Assert-True ((Get-LatestTestState $detail.Body) -eq 'succeeded') 'The saved connection should keep the successful test as its latest result.'
         Assert-True ($detail.Body -match 'Microsoft SQL Server') 'The detail page should show the server version of the test.'
+        Assert-True (-not $detail.Body.Contains($password)) 'The saved password must not appear on the connection page.'
         $list = Get-Http (Get-FrontendPageUrl 'connections')
         Assert-True ($list.Body -match ('data-connection-id="' + $connectionId + '"[\s\S]*?SQL Server[\s\S]*?data-latest-test="succeeded"')) 'The list should show the engine and the latest test.'
+
+        $backendStartedAt = (Get-ServiceState 'backend').StartedAt
+        $restart = Invoke-Compose -Arguments @('restart', 'backend')
+        Assert-True ($restart.ExitCode -eq 0) "Restarting the backend should succeed: $($restart.Output)"
+        $null = Wait-Http (Get-BackendUrl) 'the restarted backend'
+        $restartedAt = (Get-ServiceState 'backend').StartedAt
+        Assert-True ($restartedAt -gt $backendStartedAt) 'The backend should have restarted before the saved password is reused.'
+        $script:sessions.Remove($ports.FRONTEND_PORT)
+        $null = Connect-AppUser
+        $reused = Send-Form "connections/$connectionId" @{ password = '' }
+        $script:connectionBodies.Add($reused.Body)
+        Assert-True ((Get-TestOutcome $reused.Body).State -eq 'succeeded') "The saved encrypted password should work after a backend restart: $(Get-Alert $reused.Body)"
+        Assert-True (-not $reused.Body.Contains($password)) 'The saved password must not appear in the post-restart response.'
+
+        $wrongKey = '00' * 32
+        Assert-True ($wrongKey -cne $script:credentialEncryptionKey) 'The wrong key fixture must differ from the configured key.'
+        $wrongKeySettings = Get-Settings @{ CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $wrongKey }
+        $wrongKeyUp = Invoke-Compose -Arguments @('up', '-d', '--force-recreate', 'backend') -SettingsFile $wrongKeySettings
+        Assert-True ($wrongKeyUp.ExitCode -eq 0) "Starting the backend with another valid key should succeed: $($wrongKeyUp.Output)"
+        try {
+            $null = Wait-Http (Get-BackendUrl) 'the backend using the wrong key'
+            $script:sessions.Remove($ports.FRONTEND_PORT)
+            $null = Connect-AppUser
+            $undecryptable = Send-Form "connections/$connectionId" @{ password = '' }
+            $script:connectionBodies.Add($undecryptable.Body)
+            Assert-True ((Get-Alert $undecryptable.Body) -match 'could not be decrypted') "A different valid key should produce an explicit safe decryption error, got '$(Get-Alert $undecryptable.Body)'."
+            Assert-True (-not $undecryptable.Body.Contains($password) -and $undecryptable.Body -notmatch 'credentialCiphertext|credentialRef') 'Wrong-key errors must not expose the password, ciphertext, or legacy reference.'
+        }
+        finally {
+            $restore = Invoke-Compose -Arguments @('up', '-d', '--force-recreate', 'backend')
+            Assert-True ($restore.ExitCode -eq 0) "Restoring the original key should succeed: $($restore.Output)"
+            $null = Wait-Http (Get-BackendUrl) 'the backend restored to its original key'
+            $script:sessions.Remove($ports.FRONTEND_PORT)
+            $null = Connect-AppUser
+        }
+        $restored = Send-Form "connections/$connectionId" @{ password = '' }
+        $script:connectionBodies.Add($restored.Body)
+        Assert-True ((Get-TestOutcome $restored.Body).State -eq 'succeeded') 'Restoring the original key should restore access to the saved credential.'
         $null = Send-Form "connections/$connectionId/delete"
         $null = Send-Form "clients/$clientId/delete"
     }
@@ -961,18 +1024,24 @@ services:
         Assert-True ((Get-WizardStep $page.Body) -eq 3) 'Step 2 should lead to the authentication step.'
         Assert-True ($page.Body -notmatch 'value="Integrated"' -and $page.Body -match 'value="ManagedIdentity"') 'PostgreSQL should offer only Secret and ManagedIdentity.'
         # A rule error from the backend is shown on the step that owns the value: a Secret connection needs a login name.
-        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = ''; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
+        $review = Send-WizardStep $page 'next' @{ authenticationMethod = 'Secret'; loginName = '' }
         $refused = Send-WizardStep $review 'save'
         Assert-True ((Get-WizardStep $refused.Body) -eq 3) 'A missing login name should be shown on the authentication step.'
         Assert-FormError $refused "Connection '$connectionName' needs a login name"
-        $review = Send-WizardStep $refused 'next' @{ authenticationMethod = 'Secret'; loginName = 'postgres'; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
-        $saved = Send-WizardStep $review 'save'
+        $review = Send-WizardStep $refused 'next' @{ authenticationMethod = 'Secret'; loginName = 'postgres' }
+        $saved = Send-WizardStep $review 'save' @{ password = $postgresPassword }
         Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving untested should open the connection, got $($saved.Status): $(Get-Alert $saved.Body)"
         $connectionId = $Matches[1]
+        $script:credentialConnectionId = [int]$connectionId
+        $script:connectionPasswords += $postgresPassword
         $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ((Get-LatestTestState $detail.Body) -eq 'untested') 'A connection saved without a test should be untested.'
+        Assert-True ($detail.Body -match 'Credential status[\s\S]*Saved encrypted') 'The saved PostgreSQL connection should report an encrypted password.'
+        $cipherBeforeFailure = Invoke-Query "SELECT CONVERT(VARCHAR(128), HASHBYTES('SHA2_256', [CredentialCiphertext]), 2) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($cipherBeforeFailure.Count -eq 1 -and $cipherBeforeFailure[0] -ne '') 'The PostgreSQL password should be encrypted before testing.'
 
         $wrongPassword = 'Wrong-Pg-Pa55-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+        $script:connectionPasswords += $wrongPassword
         $failed = Send-Form "connections/$connectionId" @{ password = $wrongPassword }
         $script:connectionBodies.Add($failed.Body)
         $outcome = Get-TestOutcome $failed.Body
@@ -980,24 +1049,102 @@ services:
         Assert-True ((Get-LatestTestState $failed.Body) -eq 'failed') 'The failed test should become the latest result.'
         Assert-True (-not $failed.Body.Contains($wrongPassword)) 'The wrong password must not be shown again.'
         Assert-PasswordFieldEmpty $failed.Body
+        $cipherAfterFailure = Invoke-Query "SELECT CONVERT(VARCHAR(128), HASHBYTES('SHA2_256', [CredentialCiphertext]), 2) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($cipherAfterFailure[0] -ceq $cipherBeforeFailure[0]) 'A failed password override must not replace the saved ciphertext.'
 
-        $succeeded = Send-Form "connections/$connectionId" @{ password = $postgresPassword }
+        $succeeded = Send-Form "connections/$connectionId" @{ password = '' }
         $script:connectionBodies.Add($succeeded.Body)
         Assert-True ((Get-TestOutcome $succeeded.Body).State -eq 'succeeded') "The right password should succeed, got $((Get-TestOutcome $succeeded.Body).State): $(Get-Alert $succeeded.Body)"
         Assert-True ($succeeded.Body -match 'PostgreSQL 17') 'The successful test should show the PostgreSQL version.'
         Assert-True ((Get-LatestTestState $succeeded.Body) -eq 'succeeded') 'The successful test should become the latest result.'
+        Assert-True (-not $succeeded.Body.Contains($postgresPassword)) 'The saved password must not appear in the successful test response.'
         Assert-PasswordFieldEmpty $succeeded.Body
 
         # Changing how the database is reached makes the connection untested again.
-        $edited = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'PostgreSQL'; serverName = 'postgres-test-moved'; port = ''; databaseName = ''; authenticationMethod = 'Secret'; loginName = 'postgres'; credentialRef = 'env://POSTGRES_TEST_PASSWORD' }
+        $edited = Send-Form "connections/$connectionId/edit" @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'PostgreSQL'; serverName = 'postgres-test-moved'; port = ''; databaseName = ''; authenticationMethod = 'Secret'; loginName = 'postgres' }
         Assert-True ($edited.Status -eq 303) "Changing the server should save, got $($edited.Status): $(Get-Alert $edited.Body)"
+        $cipherAfterEdit = Invoke-Query "SELECT CONVERT(VARCHAR(128), HASHBYTES('SHA2_256', [CredentialCiphertext]), 2) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($cipherAfterEdit[0] -ceq $cipherBeforeFailure[0]) 'Leaving the replacement password blank should preserve the encrypted credential.'
         $afterEdit = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
         Assert-True ((Get-LatestTestState $afterEdit.Body) -eq 'untested') 'Changing the server should make the connection untested.'
         Assert-PasswordFieldEmpty $afterEdit.Body
 
         $null = Send-Form "connections/$connectionId/delete"
         $null = Send-Form "clients/$clientId/delete"
-        $script:connectionPasswords = @($wrongPassword, $postgresPassword, $password)
+        $script:connectionPasswords += @($wrongPassword, $postgresPassword, $password)
+    }
+
+    Test-Case 'legacy credential references require re-entry and migrate only after a successful operation' {
+        Ensure-Stack
+        Start-PostgresTarget
+        $clientCode = New-Code 'CXLEG'
+        $createdClient = Send-Form 'clients/new' @{ clientCode = $clientCode; displayName = "Client $clientCode" }
+        $clientId = if ($createdClient.Location -match '^/clients/(\d+)$') { $Matches[1] } else { '' }
+        $connectionName = New-Code 'CXL'
+        $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'PostgreSQL' } `
+            @{ serverName = 'postgres-test'; port = ''; databaseName = '' } `
+            @{ authenticationMethod = 'Secret'; loginName = 'postgres' }
+        $created = Send-WizardStep $review 'save' @{ password = $postgresPassword }
+        Assert-True ($created.Status -eq 303 -and $created.Location -match '^/connections/(\d+)$') "Creating the legacy fixture failed: $($created.Status) $(Get-Alert $created.Body)"
+        $connectionId = [int]$Matches[1]
+        $script:credentialConnectionId = $connectionId
+        $script:connectionPasswords += $postgresPassword
+        Invoke-QueryBatch "UPDATE [cfg].[Connection] SET [CredentialCiphertext] = NULL, [CredentialRef] = N'env://POSTGRES_TEST_PASSWORD' WHERE [ConnectionId] = $connectionId"
+
+        $missing = Send-Form "connections/$connectionId" @{ password = '' }
+        Assert-FormError $missing "A password is needed to test connection '$connectionName'"
+        Assert-True (-not $missing.Body.Contains($postgresPassword)) 'A missing-password error must not expose a credential.'
+        $legacyState = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NULL THEN 'no-ciphertext' ELSE 'ciphertext' END, '|', CASE WHEN [CredentialRef] IS NOT NULL THEN 'legacy-reference' ELSE 'no-reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($legacyState[0] -eq 'no-ciphertext|legacy-reference') 'A missing password must not alter the legacy marker.'
+
+        $wrongPassword = 'Wrong-Legacy-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $script:connectionPasswords += $wrongPassword
+        $failed = Send-Form "connections/$connectionId" @{ password = $wrongPassword }
+        $script:connectionBodies.Add($failed.Body)
+        Assert-True ((Get-TestOutcome $failed.Body).State -eq 'failed') 'An incorrect re-entry should fail without migrating the legacy reference.'
+        Assert-True (-not $failed.Body.Contains($wrongPassword) -and -not $failed.Body.Contains($postgresPassword)) 'A failed legacy operation must not expose either password.'
+        $legacyState = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NULL THEN 'no-ciphertext' ELSE 'ciphertext' END, '|', CASE WHEN [CredentialRef] IS NOT NULL THEN 'legacy-reference' ELSE 'no-reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($legacyState[0] -eq 'no-ciphertext|legacy-reference') 'A failed operation must retain the legacy marker unchanged.'
+
+        $migrated = Send-Form "connections/$connectionId" @{ password = $postgresPassword }
+        $script:connectionBodies.Add($migrated.Body)
+        Assert-True ((Get-TestOutcome $migrated.Body).State -eq 'succeeded') "Re-entering the correct password should succeed: $(Get-Alert $migrated.Body)"
+        $migratedState = Invoke-Query "SELECT CONCAT(CASE WHEN [CredentialCiphertext] IS NOT NULL AND DATALENGTH([CredentialCiphertext]) > 0 THEN 'encrypted' ELSE 'missing' END, '|', CASE WHEN [CredentialRef] IS NULL THEN 'cleared' ELSE 'legacy-reference' END) FROM [cfg].[Connection] WHERE [ConnectionId] = $connectionId"
+        Assert-True ($migratedState[0] -eq 'encrypted|cleared') 'A successful re-entry should encrypt the password and clear the legacy marker.'
+        Assert-True (-not $migrated.Body.Contains($postgresPassword) -and $migrated.Body -notmatch 'credentialCiphertext|credentialRef') 'The migration response must not expose a password, ciphertext, or reference.'
+
+        $reused = Send-Form "connections/$connectionId" @{ password = '' }
+        $script:connectionBodies.Add($reused.Body)
+        Assert-True ((Get-TestOutcome $reused.Body).State -eq 'succeeded') 'After migration, the saved encrypted password should be used automatically.'
+        $null = Send-Form "connections/$connectionId/delete"
+        $null = Send-Form "clients/$clientId/delete"
+    }
+
+    Test-Case 'missing and malformed encryption keys prevent backend startup' {
+        Ensure-Stack
+        $missingKeySettings = Get-Settings @{ CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $null }
+        $missingKeyConfig = Invoke-Compose -Arguments @('config') -SettingsFile $missingKeySettings
+        Assert-True ($missingKeyConfig.ExitCode -ne 0 -and $missingKeyConfig.Output -match 'CONNECTION_CREDENTIAL_ENCRYPTION_KEY') 'Compose configuration should reject a missing encryption key.'
+
+        $malformedKey = 'not-a-64-character-hex-key'
+        $malformedSettings = Get-Settings @{ CONNECTION_CREDENTIAL_ENCRYPTION_KEY = $malformedKey }
+        try {
+            $invalidStart = Invoke-Compose -Arguments @('up', '-d', '--force-recreate', 'backend') -SettingsFile $malformedSettings
+            Assert-True ($invalidStart.ExitCode -eq 0) "Compose should create the backend container to check its startup validation: $($invalidStart.Output)"
+            $invalidContainer = Get-ContainerId 'backend'
+            $invalidLog = Wait-Until {
+                $log = (& docker logs --tail 100 $invalidContainer 2>&1 | Out-String)
+                if ($log -match 'CONNECTION_CREDENTIAL_ENCRYPTION_KEY must be 64 hexadecimal characters') { $log }
+            } 'the malformed-key startup error' 2
+            Assert-True (-not $invalidLog.Contains($malformedKey)) 'The startup error must not echo the malformed key.'
+        }
+        finally {
+            $restore = Invoke-Compose -Arguments @('up', '-d', '--force-recreate', 'backend')
+            Assert-True ($restore.ExitCode -eq 0) "Restoring the valid key should succeed: $($restore.Output)"
+            $null = Wait-Http (Get-BackendUrl) 'the backend restored to its valid key'
+            $null = $script:sessions.Remove($ports.FRONTEND_PORT)
+            $null = Connect-AppUser
+        }
     }
 
     Test-Case 'schema discovery browses and synchronizes SQL Server and PostgreSQL tables additively' {
@@ -1037,7 +1184,6 @@ CREATE TABLE "$schemaName"."TThree" ("Id" integer PRIMARY KEY, "Label" varchar(3
             }
 
             $connectionName = New-Code 'SCDCX'
-            $credentialRef = if ($engine -eq 'SQL Server') { 'env://MSSQL_SA_PASSWORD' } else { 'env://POSTGRES_TEST_PASSWORD' }
             $serverFields = if ($engine -eq 'SQL Server') {
                 @{ serverName = $serverName; port = ''; databaseName = $sourceDatabase; requiresEncryption = 'true'; allowUntrustedCertificate = 'true' }
             }
@@ -1046,10 +1192,12 @@ CREATE TABLE "$schemaName"."TThree" ("Id" integer PRIMARY KEY, "Label" varchar(3
             }
             $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = $engine } `
                 $serverFields `
-                @{ authenticationMethod = 'Secret'; loginName = $loginName; credentialRef = $credentialRef }
-            $saved = Send-WizardStep $review 'save'
+                @{ authenticationMethod = 'Secret'; loginName = $loginName }
+            $saved = Send-WizardStep $review 'save' @{ password = $credential }
             Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving the $engine discovery connection failed: $($saved.Status) $(Get-Alert $saved.Body)"
             $connectionId = [int]$Matches[1]
+            $script:credentialConnectionId = $connectionId
+            $script:connectionPasswords += $credential
 
             $detail = Get-Http (Get-FrontendPageUrl "connections/$connectionId")
             Assert-True ($detail.Status -eq 200 -and $detail.Body -match ('href="/connections/' + $connectionId + '/tables"[^>]*>\s*Browse tables\s*</a>')) 'The connection detail should link to its table browser.'
@@ -1191,7 +1339,7 @@ END
         $connectionName = New-Code 'CX'
         $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' } `
             @{ serverName = $serverName; port = ''; databaseName = $databaseName; requiresEncryption = 'true' } `
-            @{ authenticationMethod = 'Integrated'; loginName = ''; credentialRef = '' }
+            @{ authenticationMethod = 'Integrated'; loginName = '' }
         $createdConnection = Send-WizardStep $review 'save'
         $connectionId = if ($createdConnection.Location -match '^/connections/(\d+)$') { $Matches[1] } else { '' }
         Assert-True ($connectionId -ne '') "Creating the referenced connection should redirect to it, got $($createdConnection.Status) $($createdConnection.Location)."
@@ -1255,13 +1403,16 @@ END
         foreach ($setting in 'BACKEND_PORT', 'FRONTEND_PORT') {
             Assert-True ($example -match "(?m)^#\s*$setting=\d+") "$setting should be listed, commented out, with its default."
         }
+        Assert-True ($example -match '(?m)^CONNECTION_CREDENTIAL_ENCRYPTION_KEY=$' -and $example -match '64-character hexadecimal') 'The required encryption key should be documented as a 32-byte hexadecimal value.'
     }
 
-    Test-Case 'no password is in the repository files or in the images' {
+    Test-Case 'no password or encryption key is in the repository files or images' {
         Ensure-Stack
-        $secrets = @($password, $script:appUser.Password)
+        $secrets = @($password, $script:appUser.Password, $script:credentialEncryptionKey)
         $real = Get-EnvFileValue 'MSSQL_SA_PASSWORD'
         if ($real) { $secrets += $real }
+        $realKey = Get-EnvFileValue 'CONNECTION_CREDENTIAL_ENCRYPTION_KEY'
+        if ($realKey) { $secrets += $realKey }
         # Every file git would commit: tracked, or untracked and not ignored.
         $files = @(& git -C $repo ls-files --cached --others --exclude-standard) | Where-Object { Test-Path -LiteralPath (Join-Path $repo $_) -PathType Leaf }
         foreach ($secret in $secrets) {

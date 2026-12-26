@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildApp } from './app.js';
+import { createCredentialCipher } from './credential-encryption.js';
 import type { AuthStore } from './auth.js';
 import type { ConfigurationStore } from './configuration.js';
 import type { DatabaseCheck } from './database.js';
@@ -23,7 +24,14 @@ const noAuthStore: AuthStore = {
 const noConfigurationStore = {} as ConfigurationStore;
 
 function appWith(checkDatabase: DatabaseCheck, databaseTimeoutMs = 3000) {
-  return buildApp({ checkDatabase, authStore: noAuthStore, configurationStore: noConfigurationStore, databaseTimeoutMs, logger: false });
+  return buildApp({
+    checkDatabase,
+    authStore: noAuthStore,
+    configurationStore: noConfigurationStore,
+    credentialCipher: createCredentialCipher(Buffer.alloc(32)),
+    databaseTimeoutMs,
+    logger: false,
+  });
 }
 
 test('health is 200 with the service and the database up', async () => {

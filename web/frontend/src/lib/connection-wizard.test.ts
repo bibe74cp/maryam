@@ -33,7 +33,6 @@ const filled = {
   databaseName: 'crm',
   authenticationMethod: 'Secret',
   loginName: 'crm_reader',
-  credentialRef: 'keyvault://vault/crm',
   requiresEncryption: false,
   allowUntrustedCertificate: true,
 };
@@ -80,17 +79,18 @@ test('values carried through hidden fields come back unchanged, booleans include
   }
 });
 
-test('a selected local vault secret becomes the carried credential reference', () => {
+test('credential references and passwords are not part of wizard values or hidden fields', () => {
   const selected = wizardValuesFromRequest(form({
     ...Object.fromEntries(hiddenFields(filled, 3).map((field) => [field.name, field.value])),
     authenticationMethod: 'Secret',
     loginName: 'crm_reader',
-    credentialRef: '',
-    vaultSecretReference: 'keyvault://maryam-local/crm-reader',
+    credentialRef: 'legacy-reference',
+    password: 'transient-password',
   }));
-  assert.equal(selected.credentialRef, 'keyvault://maryam-local/crm-reader');
-  assert.equal(hiddenFields(selected, 4).find((field) => field.name === 'credentialRef')?.value, selected.credentialRef);
-  assert.equal(checkStep(3, { ...selected, credentialRef: '' })?.message, 'Select a saved local secret or enter a credential reference.');
+  assert.equal('credentialRef' in selected, false);
+  assert.equal('password' in selected, false);
+  assert.equal(hiddenFields(selected, 4).some((field) => field.name === 'credentialRef' || field.name === 'password'), false);
+  assert.equal(checkStep(3, selected), undefined);
 });
 
 test('no password or Windows account ever appears in a carried or re-rendered value set', () => {
@@ -163,10 +163,9 @@ test('the note before saving says how the connection will be saved', () => {
   assert.match(saveNote({ succeeded: false, category: 'LoginFailed', message: 'x' }), /test failed \(Login failed\).*saved with the failed test result/);
 });
 
-test('choosing a method other than Secret drops the login name and credential reference', () => {
+test('choosing a method other than Secret drops the login name', () => {
   assert.deepEqual(normalizeForMethod(filled), filled);
   const integrated = normalizeForMethod({ ...filled, authenticationMethod: 'ManagedIdentity' });
   assert.equal(integrated.loginName, '');
-  assert.equal(integrated.credentialRef, '');
   assert.equal(integrated.serverName, filled.serverName);
 });

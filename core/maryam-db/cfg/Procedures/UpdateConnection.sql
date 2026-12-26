@@ -1,6 +1,5 @@
--- Changes a recorded connection, under the same rules as AddConnection. Rejects a secret value given where
--- a credential reference is expected, without echoing it. Every value is replaced, as in AddConnection: an
--- optional parameter left out takes its default.
+-- Changes a recorded connection, under the same rules as AddConnection. A missing encrypted credential keeps
+-- an existing encrypted value; a legacy reference requires a replacement credential.
 -- When a value used to reach the database changes, the latest test result is cleared: it no longer describes
 -- the connection. Renaming the connection alone keeps it.
 CREATE PROCEDURE [cfg].[UpdateConnection]
@@ -9,7 +8,7 @@ CREATE PROCEDURE [cfg].[UpdateConnection]
     @ServerName                NVARCHAR (256),
     @DatabaseName              NVARCHAR (128) = NULL,
     @AuthenticationMethod      VARCHAR (20),
-    @CredentialRef             NVARCHAR (400) = NULL,
+    @CredentialCiphertext      VARBINARY (MAX) = NULL,
     @DatabaseEngine            VARCHAR (20) = 'SQL Server',
     @Port                      INT = NULL,
     @LoginName                 NVARCHAR (128) = NULL,
@@ -29,6 +28,8 @@ BEGIN
     END;
 
     DECLARE @ClientCode VARCHAR (30) = (SELECT [ClientCode] FROM [cfg].[Client] WHERE [ClientId] = @ClientId);
+    DECLARE @ExistingCredentialCiphertext VARBINARY (MAX) =
+        (SELECT [CredentialCiphertext] FROM [cfg].[Connection] WHERE [ConnectionId] = @ConnectionId);
 
     IF @ConnectionName IS NULL OR LEN(LTRIM(RTRIM(@ConnectionName))) = 0
     BEGIN
@@ -57,18 +58,32 @@ BEGIN
     SET @RequiresEncryption = ISNULL(@RequiresEncryption, 1);
     SET @AllowUntrustedCertificate = ISNULL(@AllowUntrustedCertificate, 0);
 
+    IF @AuthenticationMethod = 'Secret' AND @CredentialCiphertext IS NULL AND @ExistingCredentialCiphertext IS NULL
+    BEGIN
+        SET @Message = N'Connection ''' + @ConnectionName
+            + N''' needs an encrypted credential; a legacy reference must be replaced before saving.';
+        THROW 51023, @Message, 1;
+    END;
+
+    IF (@AuthenticationMethod = 'Integrated' OR @AuthenticationMethod = 'ManagedIdentity') AND @CredentialCiphertext IS NOT NULL
+    BEGIN
+        SET @Message = N'Connection ''' + @ConnectionName + N''' must not have an encrypted credential for its authentication method.';
+        THROW 51023, @Message, 1;
+    END;
+
     -- Null-safe comparison through EXCEPT, and case-sensitive, since PostgreSQL database and login names are.
     DECLARE @ReachabilityChanged BIT = CASE WHEN EXISTS (
         SELECT [DatabaseEngine] COLLATE Latin1_General_BIN2, [ServerName] COLLATE Latin1_General_BIN2, [Port],
                [DatabaseName] COLLATE Latin1_General_BIN2, [AuthenticationMethod] COLLATE Latin1_General_BIN2,
-               [LoginName] COLLATE Latin1_General_BIN2, [CredentialRef] COLLATE Latin1_General_BIN2,
+               [LoginName] COLLATE Latin1_General_BIN2, [CredentialRef] COLLATE Latin1_General_BIN2, [CredentialCiphertext],
                [RequiresEncryption], [AllowUntrustedCertificate]
         FROM [cfg].[Connection]
         WHERE [ConnectionId] = @ConnectionId
         EXCEPT
         SELECT @DatabaseEngine COLLATE Latin1_General_BIN2, @ServerName COLLATE Latin1_General_BIN2, @Port,
                @DatabaseName COLLATE Latin1_General_BIN2, @AuthenticationMethod COLLATE Latin1_General_BIN2,
-               @LoginName COLLATE Latin1_General_BIN2, @CredentialRef COLLATE Latin1_General_BIN2,
+               @LoginName COLLATE Latin1_General_BIN2, CAST(NULL AS NVARCHAR (400)) COLLATE Latin1_General_BIN2,
+               CASE WHEN @AuthenticationMethod = 'Secret' THEN COALESCE(@CredentialCiphertext, @ExistingCredentialCiphertext) ELSE NULL END,
                @RequiresEncryption, @AllowUntrustedCertificate) THEN 1 ELSE 0 END;
 
     BEGIN TRY
@@ -77,7 +92,11 @@ BEGIN
             [ServerName] = @ServerName,
             [DatabaseName] = @DatabaseName,
             [AuthenticationMethod] = @AuthenticationMethod,
-            [CredentialRef] = @CredentialRef,
+            [CredentialRef] = NULL,
+            [CredentialCiphertext] = CASE
+                WHEN @AuthenticationMethod = 'Secret' THEN COALESCE(@CredentialCiphertext, [CredentialCiphertext])
+                ELSE NULL
+            END,
             [LoginName] = @LoginName,
             [DatabaseEngine] = @DatabaseEngine,
             [Port] = @Port,
@@ -98,18 +117,10 @@ BEGIN
             THROW 51021, @Message, 1;
         END;
 
-        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_CredentialRef_Format%'
-        BEGIN
-            -- The rejected value is deliberately not echoed: it may be a real secret.
-            SET @Message = N'The credential reference of connection ''' + @ConnectionName
-                + N''' must be a reference such as keyvault://vault/secret, not a secret value.';
-            THROW 51022, @Message, 1;
-        END;
-
-        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_CredentialRef_Presence%'
+        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_Credential_Presence%'
         BEGIN
             SET @Message = N'Connection ''' + @ConnectionName
-                + N''' needs a credential reference when its authentication method is Secret, and must have none otherwise.';
+                + N''' needs an encrypted credential when its authentication method is Secret, and must have none otherwise.';
             THROW 51023, @Message, 1;
         END;
 

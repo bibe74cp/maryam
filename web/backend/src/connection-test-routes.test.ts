@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
 import { test } from 'node:test';
 import { AUTHENTICATION_REQUIRED_MESSAGE } from './auth.js';
+import { createCredentialCipher } from './credential-encryption.js';
 import { createConnectionTester, type ConnectionTester } from './connection-test/tester.js';
 import type { ConnectionTarget, EngineAdapter, TestCredential, TestOutcome } from './connection-test/types.js';
-import { localSecretReference, VaultSecretNotFoundError, type LocalSecretVault } from './local-secret-vault.js';
 import { PENDING_RESULT_TTL_MS, PendingTestResults } from './pending-test-results.js';
 import { SESSION_COOKIE_NAME } from './session.js';
 import { appWith, bodyOf, get, seededStore, send, sessionCookie, type Payload } from './testing/fake-configuration-store.js';
@@ -29,7 +29,6 @@ const unsavedSqlServer: Payload = {
   databaseName: 'CRM',
   authenticationMethod: 'Secret',
   loginName: 'crm_reader',
-  credentialRef: 'keyvault://maryam-dev/crm',
   requiresEncryption: true,
   allowUntrustedCertificate: true,
 };
@@ -92,11 +91,10 @@ test('unsaved values that break a rule answer 400 naming the value, and nothing 
   const { tester, calls } = fakeTester();
   const app = appWith(seededStore(), { connectionTester: tester });
   const cases: Array<[Payload, string, RegExp]> = [
-    [{ ...unsavedSqlServer, databaseEngine: 'PostgreSQL', authenticationMethod: 'Integrated', loginName: null, credentialRef: null }, '51028', /'Integrated' is not allowed for database engine 'PostgreSQL'/],
+    [{ ...unsavedSqlServer, databaseEngine: 'PostgreSQL', authenticationMethod: 'Integrated', loginName: null }, '51028', /'Integrated' is not allowed for database engine 'PostgreSQL'/],
     [{ ...unsavedSqlServer, databaseEngine: 'MySQL' }, '51027', /Database engine 'MySQL'/],
     [{ ...unsavedSqlServer, port: 99999 }, '51029', /Port '99999'/],
     [{ ...unsavedSqlServer, loginName: null }, '51080', /needs a login name/],
-    [{ ...unsavedSqlServer, credentialRef: 'hunter2' }, '51022', /must be a reference/],
     [{ ...unsavedSqlServer, connectionName: 'acme-warehouse' }, '51021', /already has a connection named 'acme-warehouse'/],
   ];
   for (const [payload, code, message] of cases) {
@@ -111,8 +109,8 @@ test('unsaved values that break a rule answer 400 naming the value, and nothing 
 test('a missing credential, or one the method does not take, answers 400 and nothing is attempted', async () => {
   const { tester, calls } = fakeTester();
   const app = appWith(seededStore(), { connectionTester: tester });
-  const integrated = { ...unsavedSqlServer, authenticationMethod: 'Integrated', loginName: null, credentialRef: null };
-  const managed = { ...unsavedSqlServer, authenticationMethod: 'ManagedIdentity', loginName: null, credentialRef: null };
+  const integrated = { ...unsavedSqlServer, authenticationMethod: 'Integrated', loginName: null };
+  const managed = { ...unsavedSqlServer, authenticationMethod: 'ManagedIdentity', loginName: null };
   const cases: Array<[Payload, string, RegExp]> = [
     [unsavedSqlServer, '51081', /A password is needed to test connection 'acme-crm'/],
     [{ ...unsavedSqlServer, password: '' }, '51081', /A password is needed/],
@@ -140,7 +138,6 @@ test('an integrated test passes the typed domain account to the tester', async (
     ...unsavedSqlServer,
     authenticationMethod: 'Integrated',
     loginName: null,
-    credentialRef: null,
     domain: ' CORP ',
     windowsUserName: 'alice',
     password: ' spaced pass ',
@@ -174,30 +171,10 @@ test('a saved connection is tested with its stored values, and the outcome is re
   assert.deepEqual(bodyOf(viewed).lastTest, connection.lastTest);
 });
 
-test('unsaved and saved tests resolve a local secret afresh and redact its value', async () => {
+test('saved encrypted credentials are reused for tests and sanitized from responses', async () => {
   const store = seededStore();
-  const reference = localSecretReference('crm-reader');
-  const saved = store.connections.get(3);
-  assert.ok(saved);
-  store.connections.set(3, { ...saved, credentialRef: reference });
-
-  const passwords = ['local-secret-first', 'local-secret-second'];
-  const resolvedNames: string[] = [];
-  const vault: LocalSecretVault = {
-    async list() {
-      return [];
-    },
-    async save(name) {
-      return { name, reference: localSecretReference(name) };
-    },
-    async resolve(name) {
-      resolvedNames.push(name);
-      return passwords[resolvedNames.length - 1];
-    },
-    async delete() {
-      return true;
-    },
-  };
+  const cipher = createCredentialCipher(Buffer.alloc(32));
+  await store.saveConnectionCredentialCiphertext(3, cipher.encrypt('saved-password'));
   const seen: Array<TestCredential | undefined> = [];
   const logLines: string[] = [];
   const stream = new Writable({
@@ -210,57 +187,62 @@ test('unsaved and saved tests resolve a local secret afresh and redact its value
     seen.push(credential);
     return { succeeded: false, category: 'Other', message: `driver echoed ${credential?.kind === 'password' ? credential.password : ''}` };
   };
-  const app = appWith(store, { connectionTester: tester, localSecretVault: vault, logger: { level: 'info', stream } });
+  const app = appWith(store, { connectionTester: tester, logger: { level: 'info', stream } });
 
   const unsaved = await send(app, 'POST', '/api/connections/test', {
     ...unsavedSqlServer,
-    credentialRef: reference,
+    password: 'unsaved-password',
   });
   const savedTest = await send(app, 'POST', '/api/connections/3/test', {});
 
   assert.equal(unsaved.statusCode, 200);
   assert.equal(savedTest.statusCode, 200);
-  assert.deepEqual(resolvedNames, ['crm-reader', 'crm-reader']);
-  assert.deepEqual(seen, passwords.map((password) => ({ kind: 'password', password })));
-  for (const response of [unsaved, savedTest]) {
-    for (const password of passwords) assert.equal(response.body.includes(password), false);
-  }
-  assert.equal(logLines.join('\n').includes('local-secret-'), false);
+  assert.deepEqual(seen, [
+    { kind: 'password', password: 'unsaved-password' },
+    { kind: 'password', password: 'saved-password' },
+  ]);
+  assert.equal(savedTest.body.includes('saved-password'), false);
+  assert.equal(savedTest.body.includes('credentialCiphertext'), false);
+  assert.equal(logLines.join('\n').includes('saved-password'), false);
   await app.close();
 });
 
-test('an unresolved local secret falls back to a transient password or fails before testing', async () => {
+test('a successful saved-connection test retains a supplied password as ciphertext', async () => {
   const store = seededStore();
-  const reference = localSecretReference('missing-secret');
-  const saved = store.connections.get(3);
-  assert.ok(saved);
-  store.connections.set(3, { ...saved, credentialRef: reference });
-  const vault: LocalSecretVault = {
-    async list() {
-      return [];
-    },
-    async save(name) {
-      return { name, reference: localSecretReference(name) };
-    },
-    async resolve() {
-      throw new VaultSecretNotFoundError('The local secret was not found.');
-    },
-    async delete() {
-      return true;
-    },
-  };
+  const cipher = createCredentialCipher(Buffer.alloc(32));
   const { tester, calls } = fakeTester();
-  const app = appWith(store, { connectionTester: tester, localSecretVault: vault });
+  const app = appWith(store, { connectionTester: tester });
+  const response = await send(app, 'POST', '/api/connections/3/test', { password: 'first-success-password' });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(calls[0]?.credential, { kind: 'password', password: 'first-success-password' });
+  assert.equal(await store.getConnectionCredentialCiphertext(3).then((value) => value && cipher.decrypt(value)), 'first-success-password');
+  assert.equal(bodyOf(response).connection && (bodyOf(response).connection as Payload).hasCredential, true);
+  assert.equal(response.body.includes('first-success-password'), false);
+  assert.equal(response.body.includes('credentialCiphertext'), false);
+});
 
-  const missing = await send(app, 'POST', '/api/connections/3/test', {});
-  assert.equal(missing.statusCode, 400);
-  assert.equal(bodyOf(missing).code, '51081');
-  assert.match(String(bodyOf(missing).error), /transient password is required/i);
+test('a failed test does not retain its supplied password', async () => {
+  const store = seededStore();
+  const { tester } = fakeTester({ succeeded: false, category: 'LoginFailed', message: 'password echo: transient-failed-password' });
+  const app = appWith(store, { connectionTester: tester });
+  const response = await send(app, 'POST', '/api/connections/3/test', { password: 'transient-failed-password' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.includes('transient-failed-password'), false);
+  assert.equal(store.connections.get(3)?.hasCredential, false);
+  assert.equal(store.credentialCiphertexts.has(3), false);
+});
+
+test('an invalid saved ciphertext fails before reaching the tester', async () => {
+  const store = seededStore();
+  await store.saveConnectionCredentialCiphertext(3, Buffer.from([0]));
+  const { tester, calls } = fakeTester();
+  const app = appWith(store, { connectionTester: tester });
+
+  const response = await send(app, 'POST', '/api/connections/3/test', {});
+  assert.equal(response.statusCode, 400);
+  assert.equal(bodyOf(response).code, '51084');
   assert.equal(calls.length, 0);
-
-  const fallback = await send(app, 'POST', '/api/connections/3/test', { password: 'transient-fallback' });
-  assert.equal(fallback.statusCode, 200);
-  assert.deepEqual(calls[0]?.credential, { kind: 'password', password: 'transient-fallback' });
+  assert.equal(response.body.includes('credentialCiphertext'), false);
 });
 
 test('testing a missing connection answers 404 and attempts nothing', async () => {
@@ -290,7 +272,6 @@ test('a managed identity connection reports unsupported authentication without a
     ...unsavedSqlServer,
     authenticationMethod: 'ManagedIdentity',
     loginName: null,
-    credentialRef: null,
   });
   assert.equal(unsaved.statusCode, 200);
   assert.equal((bodyOf(unsaved).outcome as Payload).category, 'UnsupportedAuthentication');
@@ -301,7 +282,6 @@ test('a managed identity connection reports unsupported authentication without a
     connectionName: 'acme-mi',
     authenticationMethod: 'ManagedIdentity',
     loginName: null,
-    credentialRef: null,
   });
   const id = Number(bodyOf(created).connectionId);
   const saved = await send(app, 'POST', `/api/connections/${id}/test`, {});
@@ -329,7 +309,7 @@ test('saving the values just tested records the original outcome and time, and r
   assert.equal(pending.snapshot().length, 1);
 
   time.advance(5 * 60 * 1000);
-  const saved = await send(app, 'POST', '/api/connections', unsavedSqlServer);
+  const saved = await send(app, 'POST', '/api/connections', { ...unsavedSqlServer, password: 'Pa55word!' });
   assert.equal(saved.statusCode, 201);
   assert.deepEqual(bodyOf(saved).lastTest, {
     testedTs: new Date(Math.floor(new Date(testedTs).getTime() / 1000) * 1000).toISOString(),
@@ -344,15 +324,15 @@ test('saving the values just tested records the original outcome and time, and r
 test('changed values, an expired entry or another session record nothing on save', async () => {
   const otherSession = { cookie: `${SESSION_COOKIE_NAME}=another-session-token` };
   const scenarios: Array<[string, (app: ReturnType<typeof appWith>, advance: (ms: number) => void) => Promise<{ statusCode: number; body: string }>]> = [
-    ['changed values', (app) => send(app, 'POST', '/api/connections', { ...unsavedSqlServer, databaseName: 'CRM2' })],
+    ['changed values', (app) => send(app, 'POST', '/api/connections', { ...unsavedSqlServer, databaseName: 'CRM2', password: 'Pa55word!' })],
     [
       'expired entry',
       (app, advance) => {
         advance(PENDING_RESULT_TTL_MS + 1000);
-        return send(app, 'POST', '/api/connections', unsavedSqlServer);
+        return send(app, 'POST', '/api/connections', { ...unsavedSqlServer, password: 'Pa55word!' });
       },
     ],
-    ['another session', (app) => send(app, 'POST', '/api/connections', unsavedSqlServer, otherSession)],
+    ['another session', (app) => send(app, 'POST', '/api/connections', { ...unsavedSqlServer, password: 'Pa55word!' }, otherSession)],
   ];
   for (const [name, save] of scenarios) {
     const store = seededStore();
@@ -403,7 +383,7 @@ test('a distinctive password never appears in a response, the store, the pending
     });
     const responses = [
       await send(app, 'POST', '/api/connections/test', { ...unsavedSqlServer, password }),
-      await send(app, 'POST', '/api/connections', unsavedSqlServer),
+      await send(app, 'POST', '/api/connections', { ...unsavedSqlServer, password }),
       await send(app, 'POST', '/api/connections/3/test', { password }),
       await get(app, '/api/connections'),
     ];

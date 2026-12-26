@@ -1,4 +1,4 @@
--- Records a connection of a client. Rejects a secret value given where a credential reference is expected.
+-- Records a connection of a client with an optional encrypted credential.
 -- A new connection is untested. cfg.ValidateConnection runs these same checks without recording anything.
 CREATE PROCEDURE [cfg].[AddConnection]
     @ClientCode                VARCHAR (30),
@@ -6,7 +6,7 @@ CREATE PROCEDURE [cfg].[AddConnection]
     @ServerName                NVARCHAR (256),
     @DatabaseName              NVARCHAR (128) = NULL,
     @AuthenticationMethod      VARCHAR (20),
-    @CredentialRef             NVARCHAR (400) = NULL,
+    @CredentialCiphertext      VARBINARY (MAX) = NULL,
     @ConnectionId              INT = NULL OUTPUT,
     @DatabaseEngine            VARCHAR (20) = 'SQL Server',
     @Port                      INT = NULL,
@@ -52,10 +52,10 @@ BEGIN
 
     BEGIN TRY
         INSERT INTO [cfg].[Connection] (
-            [ClientId], [ConnectionName], [ServerName], [DatabaseName], [AuthenticationMethod], [CredentialRef],
+            [ClientId], [ConnectionName], [ServerName], [DatabaseName], [AuthenticationMethod], [CredentialCiphertext],
             [LoginName], [DatabaseEngine], [Port], [RequiresEncryption], [AllowUntrustedCertificate])
         VALUES (
-            @ClientId, @ConnectionName, @ServerName, @DatabaseName, @AuthenticationMethod, @CredentialRef,
+            @ClientId, @ConnectionName, @ServerName, @DatabaseName, @AuthenticationMethod, @CredentialCiphertext,
             @LoginName, @DatabaseEngine, @Port, ISNULL(@RequiresEncryption, 1), ISNULL(@AllowUntrustedCertificate, 0));
 
         SET @ConnectionId = SCOPE_IDENTITY();
@@ -69,18 +69,10 @@ BEGIN
             THROW 51021, @Message, 1;
         END;
 
-        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_CredentialRef_Format%'
-        BEGIN
-            -- The rejected value is deliberately not echoed: it may be a real secret.
-            SET @Message = N'The credential reference of connection ''' + @ConnectionName
-                + N''' must be a reference such as keyvault://vault/secret, not a secret value.';
-            THROW 51022, @Message, 1;
-        END;
-
-        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_CredentialRef_Presence%'
+        IF ERROR_NUMBER() = 547 AND @Error LIKE N'%CK_Connection_Credential_Presence%'
         BEGIN
             SET @Message = N'Connection ''' + @ConnectionName
-                + N''' needs a credential reference when its authentication method is Secret, and must have none otherwise.';
+                + N''' needs an encrypted credential when its authentication method is Secret, and must have none otherwise.';
             THROW 51023, @Message, 1;
         END;
 

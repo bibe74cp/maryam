@@ -1,16 +1,17 @@
 EXEC tSQLt.NewTestClass 'ConnectionTests';
 GO
-CREATE PROCEDURE ConnectionTests.[test a connection with a credential reference is recorded]
+CREATE PROCEDURE ConnectionTests.[test a connection with encrypted credential bytes is recorded]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
     DECLARE @ConnectionId INT;
 
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @DatabaseName = N'CRM',
-        @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login', @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x010203, @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
 
-    DECLARE @Actual NVARCHAR (400) = (SELECT [CredentialRef] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId);
-    EXEC tSQLt.AssertEqualsString @Expected = N'keyvault://acme-kv/crm-login', @Actual = @Actual;
+    DECLARE @Actual VARBINARY (MAX) = (SELECT [CredentialCiphertext] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId);
+    DECLARE @ActualHex VARCHAR (20) = sys.fn_varbintohexstr(@Actual);
+    EXEC tSQLt.AssertEqualsString @Expected = '0x010203', @Actual = @ActualHex;
 END;
 GO
 CREATE PROCEDURE ConnectionTests.[test integrated and managed identity connections need no credential]
@@ -25,37 +26,36 @@ BEGIN
     EXEC tSQLt.AssertEquals @Expected = 2, @Actual = @Actual;
 END;
 GO
-CREATE PROCEDURE ConnectionTests.[test a password in place of a reference is rejected and not echoed]
+CREATE PROCEDURE ConnectionTests.[test a Secret connection without encrypted credentials is rejected]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
 
-    DECLARE @Message NVARCHAR (2048) = N'';
+    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%needs an encrypted credential%', @ExpectedErrorNumber = 51023;
+    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
+        @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader';
+END;
+GO
+CREATE PROCEDURE ConnectionTests.[test an invalid legacy reference is rejected]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @Error NVARCHAR (2048) = NULL;
     BEGIN TRY
-        EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
-            @AuthenticationMethod = 'Secret', @CredentialRef = N'P@ssw0rd!', @LoginName = N'crm_reader';
+        INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+        VALUES (@ClientId, N'Invalid legacy', N's', 'Secret', N'keyvault://my vault/secret', N'crm_reader');
     END TRY
     BEGIN CATCH
-        SET @Message = ERROR_MESSAGE();
+        SET @Error = ERROR_MESSAGE();
     END CATCH;
 
-    IF @Message NOT LIKE N'%must be a reference such as keyvault://vault/secret, not a secret value%'
-        EXEC tSQLt.Fail 'Expected the credential reference to be rejected, got: ', @Message;
-    IF @Message LIKE N'%P@ssw0rd%'
-        EXEC tSQLt.Fail 'The rejected secret must not be echoed in the error.';
+    IF @Error IS NULL OR @Error NOT LIKE N'%CK_Connection_CredentialRef_Format%'
+        EXEC tSQLt.Fail 'Expected invalid legacy reference format to be rejected, got: ', @Error;
 END;
 GO
-CREATE PROCEDURE ConnectionTests.[test a reference with spaces is rejected]
-AS
-BEGIN
-    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
-
-    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%not a secret value%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret',
-        @CredentialRef = N'keyvault://my vault/secret', @LoginName = N'crm_reader';
-END;
-GO
-CREATE PROCEDURE ConnectionTests.[test the secret method requires a reference and the others forbid one]
+CREATE PROCEDURE ConnectionTests.[test Secret requires encrypted credentials and other methods forbid them]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
@@ -68,7 +68,7 @@ BEGIN
 
     BEGIN TRY
         EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'B', @ServerName = N's', @AuthenticationMethod = 'Integrated',
-            @CredentialRef = N'keyvault://kv/secret';
+            @CredentialCiphertext = 0x01;
     END TRY
     BEGIN CATCH SET @Rejected += 1; END CATCH;
 
@@ -94,6 +94,31 @@ BEGIN
 
     EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%Client ''ACME'' already has a connection named ''CRM''%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's2', @AuthenticationMethod = 'Integrated';
+END;
+GO
+CREATE PROCEDURE ConnectionTests.[test legacy references remain until replaced with encrypted credentials]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @ConnectionId INT;
+
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES (@ClientId, N'Legacy', N's', 'Secret', N'keyvault://acme/legacy', N'legacy_reader');
+    SET @ConnectionId = SCOPE_IDENTITY();
+
+    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%needs an encrypted credential%', @ExpectedErrorNumber = 51023;
+    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'Legacy', @ServerName = N's',
+        @AuthenticationMethod = 'Secret', @LoginName = N'legacy_reader';
+
+    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'Legacy', @ServerName = N's',
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0xAABBCC, @LoginName = N'legacy_reader';
+
+    DECLARE @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    SELECT @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @Reference;
+    EXEC tSQLt.AssertEquals @Expected = 0xAABBCC, @Actual = @Ciphertext;
 END;
 GO
 -- Database engine, reachability values and the latest test result.
@@ -165,8 +190,8 @@ BEGIN
     EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [DatabaseEngine]', N'''Integrated'', ''PostgreSQL''', 'CK_Connection_Engine_AuthenticationMethod';
     EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [Port]', N'''ManagedIdentity'', 0', 'CK_Connection_Port';
     EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [Port]', N'''ManagedIdentity'', 65536', 'CK_Connection_Port';
-    EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [CredentialRef]', N'''Secret'', N''env://x''', 'CK_Connection_LoginName';
-    EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [CredentialRef], [LoginName]', N'''Secret'', N''env://x'', N''  ''', 'CK_Connection_LoginName';
+    EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [CredentialCiphertext]', N'''Secret'', 0x01', 'CK_Connection_LoginName';
+    EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [CredentialCiphertext], [LoginName]', N'''Secret'', 0x01, N''  ''', 'CK_Connection_LoginName';
     EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [LoginName]', N'''Integrated'', N''someone''', 'CK_Connection_LoginName';
     -- An unknown status breaks both CK_Connection_LastTestStatus and CK_Connection_LastTest; SQL Server names either.
     EXEC ConnectionTests.AssertInsertViolates N'[AuthenticationMethod], [LastTestedTs], [LastTestStatus]', N'''Integrated'', SYSUTCDATETIME(), ''Maybe''', 'CK_Connection_LastTest';
@@ -183,7 +208,7 @@ BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
     DECLARE @ConnectionId INT;
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'Shop', @ServerName = N'pg01', @DatabaseName = N'shop',
-        @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/shop', @DatabaseEngine = 'PostgreSQL', @Port = 6432,
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x0102, @DatabaseEngine = 'PostgreSQL', @Port = 6432,
         @LoginName = N'shop_reader', @RequiresEncryption = 0, @AllowUntrustedCertificate = 1, @ConnectionId = @ConnectionId OUTPUT;
 
     SELECT [DatabaseEngine], [Port], [LoginName], [RequiresEncryption], [AllowUntrustedCertificate], [LastTestStatus]
@@ -193,7 +218,7 @@ BEGIN
     EXEC tSQLt.AssertEqualsTable @Expected = '#Expected', @Actual = '#Actual';
 END;
 GO
-CREATE PROCEDURE ConnectionTests.[test an integrated SQL Server connection without a credential reference is recorded]
+CREATE PROCEDURE ConnectionTests.[test an integrated SQL Server connection without credentials is recorded]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
@@ -245,7 +270,8 @@ BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
 
     EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%Connection ''CRM'' needs a login name%', @ExpectedErrorNumber = 51080;
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm';
+    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret',
+        @CredentialCiphertext = 0x01;
 END;
 GO
 CREATE PROCEDURE ConnectionTests.[test a secret connection with a blank login name is rejected with 51080]
@@ -254,7 +280,8 @@ BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
 
     EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%Connection ''CRM'' needs a login name%', @ExpectedErrorNumber = 51080;
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm', @LoginName = N'   ';
+    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret',
+        @CredentialCiphertext = 0x01, @LoginName = N'   ';
 END;
 GO
 CREATE PROCEDURE ConnectionTests.[test a login name for another method is rejected with 51080]
@@ -280,7 +307,8 @@ BEGIN
     BEGIN CATCH SET @Numbers += CAST(ERROR_NUMBER() AS NVARCHAR (10)) + N' '; END CATCH;
     BEGIN TRY EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Integrated', @Port = 70000; END TRY
     BEGIN CATCH SET @Numbers += CAST(ERROR_NUMBER() AS NVARCHAR (10)) + N' '; END CATCH;
-    BEGIN TRY EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm'; END TRY
+    BEGIN TRY EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N's',
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x01; END TRY
     BEGIN CATCH SET @Numbers += CAST(ERROR_NUMBER() AS NVARCHAR (10)) + N' '; END CATCH;
 
     EXEC tSQLt.AssertEqualsString @Expected = N'51027 51028 51029 51080 ', @Actual = @Numbers;
@@ -297,7 +325,7 @@ BEGIN
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
 
     EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'pg01', @AuthenticationMethod = 'Secret',
-        @CredentialRef = N'keyvault://kv/crm', @DatabaseEngine = 'PostgreSQL', @Port = 5433, @LoginName = N'crm_reader',
+        @CredentialCiphertext = 0x010203, @DatabaseEngine = 'PostgreSQL', @Port = 5433, @LoginName = N'crm_reader',
         @RequiresEncryption = 0, @AllowUntrustedCertificate = 1;
 
     SELECT [DatabaseEngine], [Port], [LoginName], [RequiresEncryption], [AllowUntrustedCertificate]
@@ -313,11 +341,11 @@ BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
     DECLARE @ConnectionId INT;
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N's', @DatabaseName = N'CRM', @Port = 1433,
-        @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm', @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x010203, @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
     EXEC cfg.RecordConnectionTest @ConnectionId = @ConnectionId, @Succeeded = 1, @Message = N'16.0.1000.6';
 
     EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM renamed', @ServerName = N's', @DatabaseName = N'CRM', @Port = 1433,
-        @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm', @LoginName = N'crm_reader';
+        @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader';
 
     DECLARE @Status VARCHAR (10), @Message NVARCHAR (400);
     SELECT @Status = [LastTestStatus], @Message = [LastTestMessage] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
@@ -332,11 +360,11 @@ BEGIN
 
     DECLARE @Variants TABLE ([Variant] VARCHAR (20));
     INSERT INTO @Variants VALUES ('Server'), ('ServerCase'), ('Port'), ('NoPort'), ('Database'), ('NoDatabase'), ('Method'),
-        ('Login'), ('CredentialRef'), ('Encryption'), ('Untrusted'), ('Engine');
+        ('Login'), ('CredentialCiphertext'), ('Encryption'), ('Untrusted'), ('Engine');
 
     DECLARE @Variant VARCHAR (20), @ConnectionId INT, @Failures NVARCHAR (400) = N'';
     DECLARE @Server NVARCHAR (256), @Port INT, @Database NVARCHAR (128), @Method VARCHAR (20), @Login NVARCHAR (128),
-        @Reference NVARCHAR (400), @Encryption BIT, @Untrusted BIT, @Engine VARCHAR (20);
+        @Ciphertext VARBINARY (MAX), @Encryption BIT, @Untrusted BIT, @Engine VARCHAR (20);
 
     DECLARE Variants CURSOR LOCAL FAST_FORWARD FOR SELECT [Variant] FROM @Variants;
     OPEN Variants;
@@ -344,7 +372,7 @@ BEGIN
     WHILE @@FETCH_STATUS = 0
     BEGIN
         EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = @Variant, @ServerName = N'crm-sql01', @Port = 1433, @DatabaseName = N'CRM',
-            @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://kv/crm', @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
+            @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x010203, @LoginName = N'crm_reader', @ConnectionId = @ConnectionId OUTPUT;
         EXEC cfg.RecordConnectionTest @ConnectionId = @ConnectionId, @Succeeded = 0, @FailureCategory = 'LoginFailed', @Message = N'The server refused the login.';
 
         SELECT @Server = CASE @Variant WHEN 'Server' THEN N'crm-sql02' WHEN 'ServerCase' THEN N'CRM-SQL01' ELSE N'crm-sql01' END,
@@ -352,13 +380,13 @@ BEGIN
                @Database = CASE @Variant WHEN 'Database' THEN N'CRM2' WHEN 'NoDatabase' THEN NULL ELSE N'CRM' END,
                @Method = CASE @Variant WHEN 'Method' THEN 'ManagedIdentity' ELSE 'Secret' END,
                @Login = CASE @Variant WHEN 'Method' THEN NULL WHEN 'Login' THEN N'crm_writer' ELSE N'crm_reader' END,
-               @Reference = CASE @Variant WHEN 'Method' THEN NULL WHEN 'CredentialRef' THEN N'keyvault://kv/crm2' ELSE N'keyvault://kv/crm' END,
+               @Ciphertext = CASE WHEN @Variant = 'CredentialCiphertext' THEN 0x040506 ELSE NULL END,
                @Encryption = CASE @Variant WHEN 'Encryption' THEN 0 ELSE 1 END,
                @Untrusted = CASE @Variant WHEN 'Untrusted' THEN 1 ELSE 0 END,
                @Engine = CASE @Variant WHEN 'Engine' THEN 'PostgreSQL' ELSE 'SQL Server' END;
 
         EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = @Variant, @ServerName = @Server, @Port = @Port,
-            @DatabaseName = @Database, @AuthenticationMethod = @Method, @LoginName = @Login, @CredentialRef = @Reference,
+            @DatabaseName = @Database, @AuthenticationMethod = @Method, @LoginName = @Login, @CredentialCiphertext = @Ciphertext,
             @RequiresEncryption = @Encryption, @AllowUntrustedCertificate = @Untrusted, @DatabaseEngine = @Engine;
 
         IF EXISTS (SELECT 1 FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId
@@ -401,38 +429,38 @@ BEGIN
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'Taken', @ServerName = N's', @AuthenticationMethod = 'Integrated';
 
     DECLARE @Cases TABLE ([CaseNo] INT, [ClientCode] VARCHAR (30), [ConnectionName] NVARCHAR (100), [ServerName] NVARCHAR (256),
-        [AuthenticationMethod] VARCHAR (20), [CredentialRef] NVARCHAR (400), [DatabaseEngine] VARCHAR (20), [Port] INT,
+        [AuthenticationMethod] VARCHAR (20), [CredentialCiphertext] VARBINARY (MAX), [DatabaseEngine] VARCHAR (20), [Port] INT,
         [LoginName] NVARCHAR (128), [ExpectedNumber] INT);
     INSERT INTO @Cases VALUES
         (1,  'NOPE', N'A',     N's', 'Integrated',      NULL,               'SQL Server', NULL, NULL, 51020),
         (2,  'ACME', N'Taken', N's', 'Integrated',      NULL,               'SQL Server', NULL, NULL, 51021),
-        (3,  'ACME', N'A',     N's', 'Secret',          N'P@ssw0rd!',       'SQL Server', NULL, N'u', 51022),
-        (4,  'ACME', N'A',     N's', 'Secret',          NULL,               'SQL Server', NULL, N'u', 51023),
+        (3,  'ACME', N'A',     N's', 'Secret',          NULL,               'SQL Server', NULL, N'u', 51023),
+        (4,  'ACME', N'A',     N's', 'Secret',          0x01,                'SQL Server', NULL, NULL, 51080),
         (5,  'ACME', N'A',     N' ', 'Integrated',      NULL,               'SQL Server', NULL, NULL, 51024),
         (6,  'ACME', N'A',     N's', 'Magic',           NULL,               'SQL Server', NULL, NULL, 51025),
         (7,  'ACME', N' ',     N's', 'Integrated',      NULL,               'SQL Server', NULL, NULL, 51026),
         (8,  'ACME', N'A',     N's', 'Integrated',      NULL,               'Oracle',     NULL, NULL, 51027),
         (9,  'ACME', N'A',     N's', 'Integrated',      NULL,               'PostgreSQL', NULL, NULL, 51028),
         (10, 'ACME', N'A',     N's', 'Integrated',      NULL,               'SQL Server', 0,    NULL, 51029),
-        (11, 'ACME', N'A',     N's', 'Secret',          N'keyvault://kv/a', 'SQL Server', NULL, NULL, 51080),
+        (11, 'ACME', N'A',     N's', 'Secret',          0x01,                'SQL Server', NULL, NULL, 51080),
         (12, 'ACME', N'A',     N's', 'ManagedIdentity', NULL,               'PostgreSQL', NULL, N'u', 51080),
-        (13, 'ACME', N'A',     N's', 'Secret',          N'keyvault://kv/a', 'PostgreSQL', 5432, N'u', 0);
+        (13, 'ACME', N'A',     N's', 'Secret',          0x01,                'PostgreSQL', 5432, N'u', 0);
 
     DECLARE @CountBefore INT = (SELECT COUNT(*) FROM cfg.Connection);
     DECLARE @TranCountBefore INT = @@TRANCOUNT;
     DECLARE @CaseNo INT, @ClientCode VARCHAR (30), @ConnectionName NVARCHAR (100), @ServerName NVARCHAR (256), @Method VARCHAR (20),
-        @Reference NVARCHAR (400), @Engine VARCHAR (20), @Port INT, @Login NVARCHAR (128), @Expected INT;
+        @Ciphertext VARBINARY (MAX), @Engine VARCHAR (20), @Port INT, @Login NVARCHAR (128), @Expected INT;
     DECLARE @AddNumber INT, @ValidateNumber INT, @Failures NVARCHAR (2000) = N'';
 
     DECLARE Cases CURSOR LOCAL FAST_FORWARD FOR SELECT * FROM @Cases ORDER BY [CaseNo];
     OPEN Cases;
-    FETCH NEXT FROM Cases INTO @CaseNo, @ClientCode, @ConnectionName, @ServerName, @Method, @Reference, @Engine, @Port, @Login, @Expected;
+    FETCH NEXT FROM Cases INTO @CaseNo, @ClientCode, @ConnectionName, @ServerName, @Method, @Ciphertext, @Engine, @Port, @Login, @Expected;
     WHILE @@FETCH_STATUS = 0
     BEGIN
         SET @ValidateNumber = 0;
         BEGIN TRY
             EXEC cfg.ValidateConnection @ClientCode = @ClientCode, @ConnectionName = @ConnectionName, @ServerName = @ServerName,
-                @AuthenticationMethod = @Method, @CredentialRef = @Reference, @DatabaseEngine = @Engine, @Port = @Port, @LoginName = @Login;
+                @AuthenticationMethod = @Method, @CredentialCiphertext = @Ciphertext, @DatabaseEngine = @Engine, @Port = @Port, @LoginName = @Login;
         END TRY
         BEGIN CATCH SET @ValidateNumber = ERROR_NUMBER(); END CATCH;
 
@@ -444,7 +472,7 @@ BEGIN
         SAVE TRANSACTION AddCase;
         BEGIN TRY
             EXEC cfg.AddConnection @ClientCode = @ClientCode, @ConnectionName = @ConnectionName, @ServerName = @ServerName,
-                @AuthenticationMethod = @Method, @CredentialRef = @Reference, @DatabaseEngine = @Engine, @Port = @Port, @LoginName = @Login;
+                @AuthenticationMethod = @Method, @CredentialCiphertext = @Ciphertext, @DatabaseEngine = @Engine, @Port = @Port, @LoginName = @Login;
         END TRY
         BEGIN CATCH SET @AddNumber = ERROR_NUMBER(); END CATCH;
         ROLLBACK TRANSACTION AddCase;
@@ -453,7 +481,7 @@ BEGIN
             SET @Failures += N'case ' + CAST(@CaseNo AS NVARCHAR (10)) + N': expected ' + CAST(@Expected AS NVARCHAR (10))
                 + N', validate ' + CAST(@ValidateNumber AS NVARCHAR (10)) + N', add ' + CAST(@AddNumber AS NVARCHAR (10)) + N'; ';
 
-        FETCH NEXT FROM Cases INTO @CaseNo, @ClientCode, @ConnectionName, @ServerName, @Method, @Reference, @Engine, @Port, @Login, @Expected;
+        FETCH NEXT FROM Cases INTO @CaseNo, @ClientCode, @ConnectionName, @ServerName, @Method, @Ciphertext, @Engine, @Port, @Login, @Expected;
     END;
     CLOSE Cases;
     DEALLOCATE Cases;
@@ -481,6 +509,27 @@ BEGIN
     EXEC tSQLt.AssertEqualsString @Expected = N'Microsoft SQL Server 2025', @Actual = @Message;
 END;
 GO
+CREATE PROCEDURE ConnectionTests.[test a successful test retains an encrypted legacy credential]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @ConnectionId INT;
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES (@ClientId, N'CRM', N's', 'Secret', N'keyvault://acme/crm', N'crm_reader');
+    SET @ConnectionId = SCOPE_IDENTITY();
+
+    EXEC cfg.RecordConnectionTest @ConnectionId = @ConnectionId, @Succeeded = 1, @Message = N'16.0',
+        @CredentialCiphertext = 0xAABBCC;
+
+    DECLARE @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    SELECT @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    DECLARE @CiphertextHex VARCHAR (20) = sys.fn_varbintohexstr(@Ciphertext);
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @Reference;
+    EXEC tSQLt.AssertEqualsString @Expected = '0xAABBCC', @Actual = @CiphertextHex;
+END;
+GO
 CREATE PROCEDURE ConnectionTests.[test recording a failed test replaces the previous result and keeps a given time]
 AS
 BEGIN
@@ -497,6 +546,47 @@ BEGIN
     SELECT TOP (0) * INTO #Expected FROM #Actual;
     INSERT INTO #Expected VALUES ('2026-01-02T03:04:05', 'Failed', 'Unreachable', N'The server could not be reached.');
     EXEC tSQLt.AssertEqualsTable @Expected = '#Expected', @Actual = '#Actual';
+END;
+GO
+CREATE PROCEDURE ConnectionTests.[test a failed test does not retain the supplied credential]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @ConnectionId INT;
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES (@ClientId, N'CRM', N's', 'Secret', N'keyvault://acme/crm', N'crm_reader');
+    SET @ConnectionId = SCOPE_IDENTITY();
+
+    EXEC cfg.RecordConnectionTest @ConnectionId = @ConnectionId, @Succeeded = 0, @FailureCategory = 'LoginFailed',
+        @Message = N'The server refused the login.', @CredentialCiphertext = 0xAABBCC;
+
+    DECLARE @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    SELECT @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    EXEC tSQLt.AssertEqualsString @Expected = N'keyvault://acme/crm', @Actual = @Reference;
+    DECLARE @CiphertextHex VARCHAR (20) = sys.fn_varbintohexstr(@Ciphertext);
+    EXEC tSQLt.AssertEqualsString @Expected = NULL, @Actual = @CiphertextHex;
+END;
+GO
+CREATE PROCEDURE ConnectionTests.[test explicit credential save replaces the legacy marker]
+AS
+BEGIN
+    EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @ConnectionId INT;
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES (@ClientId, N'CRM', N's', 'Secret', N'keyvault://acme/crm', N'crm_reader');
+    SET @ConnectionId = SCOPE_IDENTITY();
+
+    EXEC cfg.SaveConnectionCredential @ConnectionId = @ConnectionId, @CredentialCiphertext = 0x010203;
+
+    DECLARE @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    SELECT @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    DECLARE @CiphertextHex VARCHAR (20) = sys.fn_varbintohexstr(@Ciphertext);
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @Reference;
+    EXEC tSQLt.AssertEqualsString @Expected = '0x010203', @Actual = @CiphertextHex;
 END;
 GO
 CREATE PROCEDURE ConnectionTests.[test recording a failure without a category is rejected]

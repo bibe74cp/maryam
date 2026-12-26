@@ -41,15 +41,10 @@ export interface ConnectionRecord {
   databaseName: string | null;
   authenticationMethod: string;
   loginName: string | null;
-  credentialRef: string | null;
+  hasCredential: boolean;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
   lastTest: ConnectionTestResult | null;
-}
-
-export interface LocalSecretMetadata {
-  name: string;
-  reference: string;
 }
 
 export type TestOutcome =
@@ -166,7 +161,6 @@ export interface ConnectionChange {
   databaseName: string | null;
   authenticationMethod: string;
   loginName: string | null;
-  credentialRef: string | null;
   requiresEncryption: boolean;
   allowUntrustedCertificate: boolean;
 }

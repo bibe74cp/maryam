@@ -21,6 +21,7 @@ export interface SyncSelectedTable extends ConnectionSourceTable {
 
 export interface SyncSourceTablesInput {
   connection: ConnectionRecord;
+  credentialCiphertext?: Buffer | null;
   existingSourceId: number | null;
   newSourceName: string | null;
   tables: SyncSelectedTable[];

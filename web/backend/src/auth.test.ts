@@ -3,6 +3,7 @@ import type { FastifyServerOptions } from 'fastify';
 import { Writable } from 'node:stream';
 import { test } from 'node:test';
 import { buildApp } from './app.js';
+import { createCredentialCipher } from './credential-encryption.js';
 import {
   AUTHENTICATION_REQUIRED_MESSAGE,
   INVALID_CREDENTIALS_MESSAGE,
@@ -80,6 +81,7 @@ function appWith(store: AuthStore, options: { sessionTtlHours?: number; logger?:
     authStore: store,
     // These tests never call a configuration route, so the store is never used.
     configurationStore: {} as ConfigurationStore,
+    credentialCipher: createCredentialCipher(Buffer.alloc(32)),
     sessionTtlHours: options.sessionTtlHours,
     logger: options.logger ?? false,
   });

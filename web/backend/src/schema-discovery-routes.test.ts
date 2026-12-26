@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
 import { test } from 'node:test';
 import { AUTHENTICATION_REQUIRED_MESSAGE } from './auth.js';
+import { createCredentialCipher } from './credential-encryption.js';
 import type { ConnectionRecord } from './configuration.js';
 import { connectionFingerprint } from './pending-test-results.js';
 import { createSchemaDiscoverer } from './schema-discovery/discoverer.js';
 import type { SchemaDiscoverer, SchemaDiscoveryAdapter, SchemaDiscoveryOutcome } from './schema-discovery/types.js';
-import { localSecretReference, type LocalSecretVault } from './local-secret-vault.js';
 import type {
   ConnectionSourceRecord,
   SchemaMetadataStore,
@@ -154,9 +154,10 @@ test('source listing returns compatible Sources and their registered table scope
 });
 
 test('discovery passes transient credentials to the discoverer and returns only discovery metadata', async () => {
+  const configuration = seededStore();
   const { discoverer, calls } = fakeDiscoverer();
   const metadata = fakeMetadataStore();
-  const app = appWith(seededStore(), { schemaMetadataStore: metadata.store, schemaDiscoverer: discoverer });
+  const app = appWith(configuration, { schemaMetadataStore: metadata.store, schemaDiscoverer: discoverer });
 
   const response = await send(app, 'POST', '/api/connections/3/schema', { password: 'transient-pass' });
 
@@ -167,34 +168,59 @@ test('discovery passes transient credentials to the discoverer and returns only 
   assert.equal(typeof body.connectionFingerprint, 'string');
   assert.equal(response.body.includes('transient-pass'), false);
   assert.deepEqual(calls[0]?.credential, { kind: 'password', password: 'transient-pass' });
+  assert.equal(configuration.connections.get(3)?.hasCredential, true);
+  assert.equal(configuration.credentialCiphertexts.has(3), true);
   assert.equal(metadata.calls.sync, 0);
 });
 
-test('discovery and synchronization resolve the saved local secret separately and redact failures', async () => {
+test('missing or invalid saved credentials fail before schema discovery', async () => {
+  const missingConfiguration = seededStore();
+  const missingDiscoverer = fakeDiscoverer();
+  const missingApp = appWith(missingConfiguration, {
+    schemaMetadataStore: fakeMetadataStore().store,
+    schemaDiscoverer: missingDiscoverer.discoverer,
+  });
+  const missing = await send(missingApp, 'POST', '/api/connections/3/schema', {});
+  assert.equal(missing.statusCode, 400);
+  assert.equal(bodyOf(missing).code, '51081');
+  assert.equal(missingDiscoverer.calls.length, 0);
+
+  const invalidConfiguration = seededStore();
+  await invalidConfiguration.saveConnectionCredentialCiphertext(3, Buffer.from([0]));
+  const invalidDiscoverer = fakeDiscoverer();
+  const invalidApp = appWith(invalidConfiguration, {
+    schemaMetadataStore: fakeMetadataStore().store,
+    schemaDiscoverer: invalidDiscoverer.discoverer,
+  });
+  const invalid = await send(invalidApp, 'POST', '/api/connections/3/schema', {});
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(bodyOf(invalid).code, '51084');
+  assert.equal(invalidDiscoverer.calls.length, 0);
+});
+
+test('a failed discovery does not retain its supplied password', async () => {
   const configuration = seededStore();
-  const reference = localSecretReference('crm-reader');
+  const { discoverer } = fakeDiscoverer({
+    succeeded: false,
+    category: 'LoginFailed',
+    message: 'The database rejected the login.',
+  });
+  const app = appWith(configuration, { schemaMetadataStore: fakeMetadataStore().store, schemaDiscoverer: discoverer });
+  const response = await send(app, 'POST', '/api/connections/3/schema', { password: 'failed-discovery-password' });
+  assert.equal(response.statusCode, 502);
+  assert.equal(response.body.includes('failed-discovery-password'), false);
+  assert.equal(configuration.connections.get(3)?.hasCredential, false);
+  assert.equal(configuration.credentialCiphertexts.has(3), false);
+});
+
+test('discovery and synchronization decrypt the saved credential per request and redact failures', async () => {
+  const configuration = seededStore();
   const record = configuration.connections.get(3);
   assert.ok(record);
-  const connection = { ...record, credentialRef: reference };
-  configuration.connections.set(3, connection);
-
-  const passwords = ['schema-secret-first', 'schema-secret-second'];
-  const resolvedNames: string[] = [];
-  const vault: LocalSecretVault = {
-    async list() {
-      return [];
-    },
-    async save(name) {
-      return { name, reference: localSecretReference(name) };
-    },
-    async resolve(name) {
-      resolvedNames.push(name);
-      return passwords[resolvedNames.length - 1];
-    },
-    async delete() {
-      return true;
-    },
-  };
+  const cipher = createCredentialCipher(Buffer.alloc(32));
+  await configuration.saveConnectionCredentialCiphertext(3, cipher.encrypt('schema-saved-password'));
+  const connection = configuration.connections.get(3);
+  assert.ok(connection);
   const adapter: SchemaDiscoveryAdapter = {
     async discover(_target, credential) {
       assert.equal(credential?.kind, 'password');
@@ -213,7 +239,6 @@ test('discovery and synchronization resolve the saved local secret separately an
   const app = appWith(configuration, {
     schemaMetadataStore: metadata.store,
     schemaDiscoverer: discoverer,
-    localSecretVault: vault,
     logger: { level: 'info', stream },
   });
 
@@ -222,11 +247,10 @@ test('discovery and synchronization resolve the saved local secret separately an
 
   assert.equal(browse.statusCode, 502);
   assert.equal(synchronize.statusCode, 502);
-  assert.deepEqual(resolvedNames, ['crm-reader', 'crm-reader']);
   for (const response of [browse, synchronize]) {
-    for (const password of passwords) assert.equal(response.body.includes(password), false);
+    assert.equal(response.body.includes('schema-saved-password'), false);
   }
-  assert.equal(logLines.join('\n').includes('schema-secret-'), false);
+  assert.equal(logLines.join('\n').includes('schema-saved-password'), false);
   assert.equal(metadata.calls.sync, 0);
   await app.close();
 });
@@ -314,7 +338,7 @@ test('ManagedIdentity discovery and synchronization are rejected without externa
   const configuration = seededStore();
   const record = configuration.connections.get(3);
   assert.ok(record);
-  configuration.connections.set(3, { ...record, authenticationMethod: 'ManagedIdentity', loginName: null, credentialRef: null });
+  configuration.connections.set(3, { ...record, authenticationMethod: 'ManagedIdentity', loginName: null });
   const metadata = fakeMetadataStore();
   const { discoverer, calls } = fakeDiscoverer();
   const app = appWith(configuration, { schemaMetadataStore: metadata.store, schemaDiscoverer: discoverer });
@@ -453,6 +477,9 @@ test('synchronization uses fresh server-discovered columns, ignores submitted de
       columns: discovered.succeeded ? discovered.result.tables[0]?.columns : undefined,
     },
   ]);
+  assert.ok(Buffer.isBuffer(metadata.calls.syncInputs[0]?.credentialCiphertext));
+  assert.equal(response.body.includes('credentialCiphertext'), false);
+  assert.equal(response.body.includes('transient-pass'), false);
   assert.equal(metadata.calls.syncInputs[0]?.tables[0]?.columns.some((column) => column.columnName === 'ForgedColumn'), false);
   assert.deepEqual(configuration.connections.get(3)?.lastTest, lastTest);
   assert.deepEqual(configuration.recordedTests, []);
@@ -484,6 +511,8 @@ test('atomic metadata conflicts are returned without changing the latest connect
   assert.equal(bodyOf(response).code, '51071');
   assert.match(String(bodyOf(response).error), /retained column conflicts/);
   assert.equal(metadata.calls.sync, 1);
+  assert.equal(configuration.connections.get(3)?.hasCredential, false);
+  assert.equal(configuration.credentialCiphertexts.has(3), false);
   assert.deepEqual(configuration.connections.get(3)?.lastTest, lastTest);
   assert.deepEqual(configuration.recordedTests, []);
 });
@@ -499,7 +528,6 @@ test('integrated credentials never appear in discovery failure responses or logs
     ...seededConnection,
     authenticationMethod: 'Integrated',
     loginName: null,
-    credentialRef: null,
   };
   configuration.connections.set(3, connection);
   const adapter: SchemaDiscoveryAdapter = {

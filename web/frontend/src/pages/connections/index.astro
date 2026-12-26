@@ -27,7 +27,7 @@ const error = result.ok ? undefined : result.error.message;
     </a>
   </div>
   <p class="mt-2 text-sm text-muted">
-    A connection describes how to reach one database of a client. Only a credential reference is stored, never a secret value.
+    A connection describes how to reach one database of a client. Secret passwords are stored encrypted and never shown.
   </p>
 
   <FormError message={error} />

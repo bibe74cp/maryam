@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { mapSqlError } from './api-errors.js';
+import type { CredentialCipher } from './credential-encryption.js';
 import { connectionInputFromBody, connectionValuesFromBody, type FieldError } from './connection-fields.js';
 import { connectionFingerprint, type PendingTestResults } from './pending-test-results.js';
 import type {
@@ -74,12 +75,13 @@ export function replyWithFieldError(reply: FastifyReply, error: FieldError): Fas
 export interface ConfigurationRouteOptions {
   // The outcome of an unsaved test, stored with the connection when the same values are saved right afterwards.
   pendingTestResults?: PendingTestResults;
+  credentialCipher?: CredentialCipher;
 }
 
 export function registerConfigurationRoutes(
   app: FastifyInstance,
   store: ConfigurationStore,
-  { pendingTestResults }: ConfigurationRouteOptions = {},
+  { pendingTestResults, credentialCipher }: ConfigurationRouteOptions = {},
 ): void {
   app.get('/api/clients', async () => store.listClients());
 
@@ -250,8 +252,10 @@ export function registerConfigurationRoutes(
     const parsed = connectionInputFromBody(jsonBody(request));
     if ('error' in parsed) return replyWithFieldError(reply, parsed.error);
     const { input } = parsed;
+    const credentialCiphertext = encryptConnectionPassword(jsonBody(request), input.authenticationMethod, credentialCipher);
+    if ('error' in credentialCiphertext) return replyWithFieldError(reply, credentialCiphertext.error);
     try {
-      const connectionId = await store.addConnection(input);
+      const connectionId = await store.addConnection(input, credentialCiphertext.value);
       // Saved right after an unsaved test of the same values in this session: that test is its latest result.
       const pending = request.sessionTokenHash && pendingTestResults?.take(request.sessionTokenHash, connectionFingerprint(input));
       if (pending) await store.recordConnectionTest(connectionId, pending.outcome, pending.testedTs);
@@ -277,8 +281,10 @@ export function registerConfigurationRoutes(
     if (id === undefined) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
     const parsed = connectionValuesFromBody(jsonBody(request));
     if ('error' in parsed) return replyWithFieldError(reply, parsed.error);
+    const credentialCiphertext = encryptConnectionPassword(jsonBody(request), parsed.values.authenticationMethod, credentialCipher);
+    if ('error' in credentialCiphertext) return replyWithFieldError(reply, credentialCiphertext.error);
     try {
-      await store.updateConnection(id, parsed.values);
+      await store.updateConnection(id, parsed.values, credentialCiphertext.value);
       const updated = await store.getConnection(id);
       if (!updated) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
       return updated;
@@ -332,4 +338,23 @@ export function registerConfigurationRoutes(
     app.post(url, environmentWriteNotAllowed);
     app.delete(url, environmentWriteNotAllowed);
   }
+}
+
+function encryptConnectionPassword(
+  body: JsonObject,
+  authenticationMethod: string | null,
+  cipher: CredentialCipher | undefined,
+): { value: Buffer | null } | { error: FieldError } {
+  const password = textField(body, 'password');
+  if (password === null || password === '') return { value: null };
+  if (authenticationMethod !== 'Secret') {
+    return {
+      error: {
+        code: '51082',
+        error: `Connection uses ${authenticationMethod ?? 'unknown'} authentication, which does not accept a saved password.`,
+      },
+    };
+  }
+  if (!cipher) throw new Error('Connection credential encryption is not configured.');
+  return { value: cipher.encrypt(password) };
 }

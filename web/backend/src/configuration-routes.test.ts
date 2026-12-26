@@ -312,7 +312,7 @@ test('client database routes answer 404 for a missing record and 400 for a broke
   assert.equal(bodyOf(unknownClient).code, '51030');
 });
 
-test('connections are listed, read, created, changed and deleted with the credential reference', async () => {
+test('connections expose credential presence and save passwords only as ciphertext', async () => {
   const store = seededStore();
   const app = appWith(store);
 
@@ -330,7 +330,7 @@ test('connections are listed, read, created, changed and deleted with the creden
       databaseName: 'AcmeWarehouse',
       authenticationMethod: 'Secret',
       loginName: 'maryam_loader',
-      credentialRef: 'keyvault://maryam-dev/sql-password',
+      hasCredential: false,
       requiresEncryption: true,
       allowUntrustedCertificate: false,
       lastTest: null,
@@ -339,7 +339,9 @@ test('connections are listed, read, created, changed and deleted with the creden
 
   const viewed = await get(app, '/api/connections/3');
   assert.equal(viewed.statusCode, 200);
-  assert.equal(bodyOf(viewed).credentialRef, 'keyvault://maryam-dev/sql-password');
+  assert.equal(bodyOf(viewed).hasCredential, false);
+  assert.equal(viewed.body.includes('credentialRef'), false);
+  assert.equal(viewed.body.includes('credentialCiphertext'), false);
 
   // Left out, the engine, port and encryption options take their defaults, and a new connection is untested.
   const created = await send(app, 'POST', '/api/connections', {
@@ -348,7 +350,6 @@ test('connections are listed, read, created, changed and deleted with the creden
     serverName: 'sql-acme-01',
     databaseName: null,
     authenticationMethod: 'ManagedIdentity',
-    credentialRef: null,
   });
   assert.equal(created.statusCode, 201);
   assert.deepEqual(created.json(), {
@@ -362,7 +363,7 @@ test('connections are listed, read, created, changed and deleted with the creden
     databaseName: null,
     authenticationMethod: 'ManagedIdentity',
     loginName: null,
-    credentialRef: null,
+    hasCredential: false,
     requiresEncryption: true,
     allowUntrustedCertificate: false,
     lastTest: null,
@@ -376,7 +377,7 @@ test('connections are listed, read, created, changed and deleted with the creden
     databaseName: 'AcmeSources',
     authenticationMethod: 'Secret',
     loginName: 'sources_reader',
-    credentialRef: 'keyvault://maryam-dev/sources-password',
+    password: 'source-password',
     requiresEncryption: false,
     allowUntrustedCertificate: true,
   });
@@ -392,11 +393,14 @@ test('connections are listed, read, created, changed and deleted with the creden
     databaseName: 'AcmeSources',
     authenticationMethod: 'Secret',
     loginName: 'sources_reader',
-    credentialRef: 'keyvault://maryam-dev/sources-password',
+    hasCredential: true,
     requiresEncryption: false,
     allowUntrustedCertificate: true,
     lastTest: null,
   });
+  assert.equal(updated.body.includes('source-password'), false);
+  assert.equal(updated.body.includes('credentialCiphertext'), false);
+  assert.equal(store.credentialCiphertexts.has(100), true);
 
   const removed = await send(app, 'DELETE', '/api/connections/100');
   assert.equal(removed.statusCode, 200);
@@ -404,7 +408,7 @@ test('connections are listed, read, created, changed and deleted with the creden
   assert.equal(await store.getConnection(100), undefined);
 });
 
-test('a PostgreSQL connection round-trips its engine, port, login name and encryption options', async () => {
+test('a PostgreSQL connection round-trips its engine and saves an encrypted password', async () => {
   const app = appWith(seededStore());
   const created = await send(app, 'POST', '/api/connections', {
     clientCode: 'acme',
@@ -415,7 +419,7 @@ test('a PostgreSQL connection round-trips its engine, port, login name and encry
     databaseName: 'shop',
     authenticationMethod: 'Secret',
     loginName: 'shop_reader',
-    credentialRef: 'keyvault://maryam-dev/shop',
+    password: 'shop-password',
     requiresEncryption: true,
     allowUntrustedCertificate: true,
   });
@@ -439,7 +443,7 @@ test('the connection rules for engine, method, port and login name answer 400 wi
     [{ ...base, port: 0 }, '51029', /Port '0' is not valid/],
     [{ ...base, port: 70000 }, '51029', /Port '70000' is not valid/],
     [{ ...base, port: 'abc' }, '51029', /Port 'abc' is not valid/],
-    [{ ...base, authenticationMethod: 'Secret', credentialRef: 'keyvault://kv/x' }, '51080', /Connection 'acme-new' needs a login name/],
+    [{ ...base, authenticationMethod: 'Secret' }, '51080', /Connection 'acme-new' needs a login name/],
     [{ ...base, loginName: 'someone' }, '51080', /Connection 'acme-new' needs a login name/],
   ];
   for (const [payload, code, message] of cases) {
@@ -458,6 +462,7 @@ test('the connection rules for engine, method, port and login name answer 400 wi
 test('changing how a tested connection is reached makes it untested, a rename keeps the result', async () => {
   const store = seededStore();
   const app = appWith(store);
+  await store.saveConnectionCredentialCiphertext(3, Buffer.from([1, 2, 3]));
   await store.recordConnectionTest(3, { succeeded: true, serverVersion: 'Microsoft SQL Server 2025' }, new Date('2026-12-01T10:00:00Z'));
   const kept = {
     databaseEngine: 'SQL Server',
@@ -465,7 +470,6 @@ test('changing how a tested connection is reached makes it untested, a rename ke
     databaseName: 'AcmeWarehouse',
     authenticationMethod: 'Secret',
     loginName: 'maryam_loader',
-    credentialRef: 'keyvault://maryam-dev/sql-password',
   };
 
   const renamed = await send(app, 'PUT', '/api/connections/3', { ...kept, connectionName: 'acme-dwh' });
@@ -480,8 +484,9 @@ test('changing how a tested connection is reached makes it untested, a rename ke
   assert.equal(bodyOf(moved).lastTest, null);
 });
 
-test('a connection given a secret value is refused without echoing it', async () => {
-  const app = appWith(seededStore());
+test('a connection password is encrypted before persistence and never returned', async () => {
+  const store = seededStore();
+  const app = appWith(store);
   const secretValue = 'P@ssw0rd-not-a-reference';
   const response = await send(app, 'POST', '/api/connections', {
     clientCode: 'acme',
@@ -489,12 +494,13 @@ test('a connection given a secret value is refused without echoing it', async ()
     serverName: 'sql-acme-01',
     databaseName: 'AcmeWarehouse',
     authenticationMethod: 'Secret',
-    credentialRef: secretValue,
+    loginName: 'secret_reader',
+    password: secretValue,
   });
-  assert.equal(response.statusCode, 400);
-  const body = bodyOf(response);
-  assert.equal(body.code, '51022');
-  assert.match(String(body.error), /must be a reference/);
+  assert.equal(response.statusCode, 201);
+  assert.equal(store.credentialCiphertexts.has(100), true);
+  assert.equal(bodyOf(response).hasCredential, true);
+  assert.equal(response.body.includes('credentialCiphertext'), false);
   assert.equal(response.body.includes(secretValue), false, 'the response echoes the secret value');
 });
 
@@ -538,25 +544,25 @@ test('connection routes answer 404 for a missing record and 400 for a broken rul
   assert.equal(unknownMethod.statusCode, 400);
   assert.equal(bodyOf(unknownMethod).code, '51025');
 
-  const missingReference = await send(app, 'POST', '/api/connections', {
+  const missingCredential = await send(app, 'POST', '/api/connections', {
     clientCode: 'acme',
     connectionName: 'acme-other',
     serverName: 'sql-acme-01',
     authenticationMethod: 'Secret',
-    credentialRef: null,
+    loginName: 'secret_reader',
   });
-  assert.equal(missingReference.statusCode, 400);
-  assert.equal(bodyOf(missingReference).code, '51023');
+  assert.equal(missingCredential.statusCode, 400);
+  assert.equal(bodyOf(missingCredential).code, '51023');
 
-  const unexpectedReference = await send(app, 'POST', '/api/connections', {
+  const unexpectedPassword = await send(app, 'POST', '/api/connections', {
     clientCode: 'acme',
     connectionName: 'acme-other',
     serverName: 'sql-acme-01',
     authenticationMethod: 'Integrated',
-    credentialRef: 'keyvault://maryam-dev/not-needed',
+    password: 'not-allowed',
   });
-  assert.equal(unexpectedReference.statusCode, 400);
-  assert.equal(bodyOf(unexpectedReference).code, '51023');
+  assert.equal(unexpectedPassword.statusCode, 400);
+  assert.equal(bodyOf(unexpectedPassword).code, '51082');
 });
 
 test('environments are listed in sort order and read by code', async () => {

@@ -6,7 +6,8 @@ CREATE PROCEDURE [cfg].[RecordConnectionTest]
     @Succeeded       BIT,
     @FailureCategory VARCHAR (30) = NULL,
     @Message         NVARCHAR (400) = NULL,
-    @TestedTs        DATETIME2 (0) = NULL
+    @TestedTs        DATETIME2 (0) = NULL,
+    @CredentialCiphertext VARBINARY (MAX) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -31,8 +32,24 @@ BEGIN
         THROW 51083, @Error, 1;
     END;
 
+    IF @CredentialCiphertext IS NOT NULL
+       AND (DATALENGTH(@CredentialCiphertext) = 0
+            OR EXISTS (SELECT 1 FROM [cfg].[Connection] WHERE [ConnectionId] = @ConnectionId AND [AuthenticationMethod] <> 'Secret'))
+    BEGIN
+        SET @Error = N'Connection credentials can be saved only as non-empty encrypted bytes for Secret authentication.';
+        THROW 51023, @Error, 1;
+    END;
+
     UPDATE [cfg].[Connection]
-    SET [LastTestedTs] = ISNULL(@TestedTs, SYSUTCDATETIME()),
+    SET [CredentialCiphertext] = CASE
+            WHEN @Succeeded = 1 AND @CredentialCiphertext IS NOT NULL THEN @CredentialCiphertext
+            ELSE [CredentialCiphertext]
+        END,
+        [CredentialRef] = CASE
+            WHEN @Succeeded = 1 AND @CredentialCiphertext IS NOT NULL THEN NULL
+            ELSE [CredentialRef]
+        END,
+        [LastTestedTs] = ISNULL(@TestedTs, SYSUTCDATETIME()),
         [LastTestStatus] = CASE WHEN @Succeeded = 1 THEN 'Succeeded' ELSE 'Failed' END,
         [LastTestFailureCategory] = @FailureCategory,
         [LastTestMessage] = @Message

@@ -251,7 +251,7 @@ BEGIN
         EXEC tSQLt.Fail 'Unexpected message: ', @Message;
 END;
 GO
-CREATE PROCEDURE ChangeTests.[test changing a connection stores the new server, database, method and reference]
+CREATE PROCEDURE ChangeTests.[test changing a connection stores the new encrypted credential]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
@@ -259,58 +259,55 @@ BEGIN
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
 
     EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM2', @ServerName = N'crm-sql02',
-        @DatabaseName = N'CRM_DB', @AuthenticationMethod = 'Secret', @CredentialRef = N'keyvault://acme-kv/crm-login', @LoginName = N'crm_reader';
+        @DatabaseName = N'CRM_DB', @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0x010203, @LoginName = N'crm_reader';
 
-    DECLARE @Name NVARCHAR (100), @Server NVARCHAR (256), @Database NVARCHAR (128), @Method VARCHAR (20), @Reference NVARCHAR (400);
-    SELECT @Name = [ConnectionName], @Server = [ServerName], @Database = [DatabaseName], @Method = [AuthenticationMethod], @Reference = [CredentialRef]
+    DECLARE @Name NVARCHAR (100), @Server NVARCHAR (256), @Database NVARCHAR (128), @Method VARCHAR (20),
+        @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    SELECT @Name = [ConnectionName], @Server = [ServerName], @Database = [DatabaseName], @Method = [AuthenticationMethod],
+        @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
     FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
     EXEC tSQLt.AssertEqualsString @Expected = N'CRM2', @Actual = @Name;
     EXEC tSQLt.AssertEqualsString @Expected = N'crm-sql02', @Actual = @Server;
     EXEC tSQLt.AssertEqualsString @Expected = N'CRM_DB', @Actual = @Database;
     EXEC tSQLt.AssertEqualsString @Expected = 'Secret', @Actual = @Method;
-    EXEC tSQLt.AssertEqualsString @Expected = N'keyvault://acme-kv/crm-login', @Actual = @Reference;
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @Reference;
+    DECLARE @CiphertextHex VARCHAR (20) = sys.fn_varbintohexstr(@Ciphertext);
+    EXEC tSQLt.AssertEqualsString @Expected = '0x010203', @Actual = @CiphertextHex;
 END;
 GO
-CREATE PROCEDURE ChangeTests.[test a connection changed to the secret method needs a reference]
+CREATE PROCEDURE ChangeTests.[test a connection changed to the secret method needs encrypted credentials]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
     DECLARE @ConnectionId INT;
     EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
 
-    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%needs a credential reference when its authentication method is Secret%', @ExpectedSeverity = NULL, @ExpectedState = NULL;
-    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Secret', @CredentialRef = NULL, @LoginName = N'crm_reader';
+    EXEC tSQLt.ExpectException @ExpectedMessagePattern = N'%needs an encrypted credential%', @ExpectedErrorNumber = 51023;
+    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
+        @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader';
 
     DECLARE @Method VARCHAR (20) = (SELECT [AuthenticationMethod] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId);
     EXEC tSQLt.AssertEqualsString @Expected = 'Integrated', @Actual = @Method;
 END;
 GO
-CREATE PROCEDURE ChangeTests.[test a connection changed to a secret value in place of a reference is rejected without echoing it]
+CREATE PROCEDURE ChangeTests.[test replacing a legacy credential clears its reference]
 AS
 BEGIN
     EXEC cfg.AddClient @ClientCode = 'ACME', @DisplayName = N'Acme';
-    DECLARE @ConnectionId INT;
-    EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM', @ServerName = N'crm-sql01', @AuthenticationMethod = 'Integrated', @ConnectionId = @ConnectionId OUTPUT;
+    DECLARE @ClientId INT = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME');
+    DECLARE @ConnectionId INT, @Reference NVARCHAR (400), @Ciphertext VARBINARY (MAX);
+    INSERT INTO cfg.Connection ([ClientId], [ConnectionName], [ServerName], [AuthenticationMethod], [CredentialRef], [LoginName])
+    VALUES (@ClientId, N'CRM', N'crm-sql01', 'Secret', N'keyvault://acme-kv/crm-login', N'crm_reader');
+    SET @ConnectionId = SCOPE_IDENTITY();
 
-    DECLARE @Message NVARCHAR (2048) = N'';
-    BEGIN TRY
-        EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
-            @AuthenticationMethod = 'Secret', @CredentialRef = N'P@ssw0rd!', @LoginName = N'crm_reader';
-    END TRY
-    BEGIN CATCH
-        SET @Message = ERROR_MESSAGE();
-    END CATCH;
+    EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM', @ServerName = N'crm-sql01',
+        @AuthenticationMethod = 'Secret', @CredentialCiphertext = 0xAABBCC, @LoginName = N'crm_reader';
 
-    IF @Message NOT LIKE N'%must be a reference such as keyvault://vault/secret, not a secret value%'
-        EXEC tSQLt.Fail 'Expected the credential reference to be rejected, got: ', @Message;
-    IF @Message LIKE N'%P@ssw0rd%'
-        EXEC tSQLt.Fail 'The rejected secret must not be echoed in the error.';
-
-    DECLARE @Method VARCHAR (20), @Reference NVARCHAR (400);
-    SELECT @Method = [AuthenticationMethod], @Reference = [CredentialRef] FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
-    EXEC tSQLt.AssertEqualsString @Expected = 'Integrated', @Actual = @Method;
-    DECLARE @HasReference BIT = CASE WHEN @Reference IS NULL THEN 0 ELSE 1 END;
-    EXEC tSQLt.AssertEquals @Expected = 0, @Actual = @HasReference;
+    SELECT @Reference = [CredentialRef], @Ciphertext = [CredentialCiphertext]
+    FROM cfg.Connection WHERE [ConnectionId] = @ConnectionId;
+    EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @Reference;
+    DECLARE @CiphertextHex VARCHAR (20) = sys.fn_varbintohexstr(@Ciphertext);
+    EXEC tSQLt.AssertEqualsString @Expected = '0xAABBCC', @Actual = @CiphertextHex;
 END;
 GO
 CREATE PROCEDURE ChangeTests.[test changing a connection to an unknown authentication method is rejected and named]

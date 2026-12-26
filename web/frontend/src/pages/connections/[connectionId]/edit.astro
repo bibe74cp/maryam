@@ -3,20 +3,20 @@ import AppLayout from '../../../layouts/AppLayout.astro';
 import CheckboxField from '../../../components/CheckboxField.astro';
 import FormError from '../../../components/FormError.astro';
 import NotFoundPanel from '../../../components/NotFoundPanel.astro';
+import PasswordField from '../../../components/PasswordField.astro';
 import SelectField from '../../../components/SelectField.astro';
 import TextField from '../../../components/TextField.astro';
 import { isUnauthorized } from '../../../lib/api-error.ts';
 import { backendBaseUrl, createBackendClient } from '../../../lib/backend-client.ts';
-import type { LocalSecretMetadata, ServerRecord } from '../../../lib/configuration.ts';
+import type { ServerRecord } from '../../../lib/configuration.ts';
 import {
   connectionChange,
   connectionFormFromRecord,
   connectionFormFromRequest,
   type ConnectionFormValues,
-  withoutCredentialRef,
 } from '../../../lib/crud-forms.ts';
+import { fieldRaw } from '../../../lib/forms.ts';
 import { loginLocation } from '../../../lib/next-path.ts';
-import { credentialReferenceFromForm } from '../../../lib/vault.ts';
 import { authenticationMethodOptions, databaseEngineOptions, defaultPort, serverSuggestions } from '../../../lib/options.ts';
 import { connectionPaths, parseId } from '../../../lib/records.ts';
 
@@ -26,25 +26,26 @@ const client = createBackendClient(backendBaseUrl(), Astro.request.headers.get('
 let values: ConnectionFormValues | undefined;
 let error: string | undefined;
 let notFound = connectionId === undefined;
+let hasCredential = false;
 
 if (connectionId !== undefined) {
-  if (Astro.request.method === 'POST') {
+  const current = await client.getConnection(connectionId);
+  if (current.ok) {
+    hasCredential = current.value.hasCredential;
+    if (Astro.request.method !== 'POST') values = connectionFormFromRecord(current.value);
+  } else if (isUnauthorized(current.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
+  else if (current.error.status === 404) notFound = true;
+  else error = current.error.message;
+
+  if (Astro.request.method === 'POST' && !notFound && error === undefined) {
     const form = await Astro.request.formData();
     values = connectionFormFromRequest(form);
-    values.credentialRef = credentialReferenceFromForm(form, values.credentialRef);
-    const result = await client.updateConnection(connectionId, connectionChange(values));
+    const credential =
+      values.authenticationMethod === 'Secret' ? { password: fieldRaw(form, 'password') } : undefined;
+    const result = await client.updateConnection(connectionId, connectionChange(values), credential);
     if (result.ok) return Astro.redirect(connectionPaths.detail(connectionId), 303);
     if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
     if (result.error.status === 404) notFound = true;
-    else {
-      error = result.error.message;
-      values = withoutCredentialRef(values);
-    }
-  } else {
-    const result = await client.getConnection(connectionId);
-    if (result.ok) values = connectionFormFromRecord(result.value);
-    else if (isUnauthorized(result.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
-    else if (result.error.status === 404) notFound = true;
     else error = result.error.message;
   }
 }
@@ -54,16 +55,6 @@ const serverList = await client.listServers();
 if (serverList.ok) servers = serverList.value;
 else if (isUnauthorized(serverList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
 else error ??= serverList.error.message;
-
-let vaultSecrets: LocalSecretMetadata[] = [];
-let vaultLoadError: string | undefined;
-if (values?.authenticationMethod === 'Secret') {
-  const vaultList = await client.listVaultSecrets();
-  if (vaultList.ok) vaultSecrets = vaultList.value;
-  else if (isUnauthorized(vaultList.error)) return Astro.redirect(loginLocation(Astro.url.pathname), 303);
-  else vaultLoadError = vaultList.error.message;
-}
-const selectedLocalSecret = vaultSecrets.find((secret) => secret.reference === values?.credentialRef);
 
 if (notFound) Astro.response.status = 404;
 ---
@@ -84,6 +75,13 @@ if (notFound) Astro.response.status = 404;
         <p class="mt-2 text-sm text-body" data-reachability-note>
           Changing anything other than the name changes how the database is reached, so the latest test result is
           cleared and the connection becomes untested. Renaming it keeps the result.
+        </p>
+        <p class="mt-2 text-sm text-muted" data-credential-status>
+          {values.authenticationMethod !== 'Secret'
+            ? 'This authentication method does not use a saved password.'
+            : hasCredential
+              ? 'A password is saved encrypted. Leave the replacement field blank to keep it.'
+              : 'No encrypted password is saved. Enter a password to save this Secret connection.'}
         </p>
 
         <form method="post" action={connectionPaths.edit(connectionId)} class="mt-6 space-y-4">
@@ -142,33 +140,14 @@ if (notFound) Astro.response.status = 404;
             value={values.loginName}
             hint="Only for user and password (Secret) authentication: the user name. Leave empty for the other methods."
           />
-          {
-            values.authenticationMethod === 'Secret' ? (
-              <>
-                <SelectField
-                  name="vaultSecretReference"
-                  label="Saved local secret"
-                  value={selectedLocalSecret?.reference ?? ''}
-                  options={vaultSecrets.map((secret) => ({ value: secret.reference, label: secret.name }))}
-                  blankLabel="No local secret selected"
-                  hint="Select a saved secret to use it automatically for tests and schema operations."
-                />
-                <TextField
-                  name="credentialRef"
-                  label="Other credential reference"
-                  value={selectedLocalSecret ? '' : values.credentialRef}
-                  hint="When no local secret is selected, enter another non-secret reference. Never enter the secret itself."
-                />
-                {vaultLoadError && (
-                  <p class="text-sm text-muted" role="status" data-vault-unavailable>
-                    The local vault could not be loaded: {vaultLoadError} You can still enter another credential reference.
-                  </p>
-                )}
-              </>
-            ) : (
-              <input type="hidden" name="credentialRef" value="" />
-            )
-          }
+          {values.authenticationMethod === 'Secret' && (
+            <PasswordField
+              name="password"
+              label={hasCredential ? 'Replacement password (optional)' : 'Password'}
+              required={!hasCredential}
+              hint={hasCredential ? 'Leave blank to preserve the saved encrypted password.' : 'Saved encrypted when you save this connection.'}
+            />
+          )}
           <div class="flex flex-wrap items-center gap-3 pt-2">
             <button type="submit" class="rounded-lg bg-body px-4 py-2 font-medium text-surface shadow-sm hover:bg-muted">
               Save changes

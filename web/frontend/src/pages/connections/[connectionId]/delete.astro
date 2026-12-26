@@ -56,7 +56,16 @@ if (notFound) Astro.response.status = 404;
           <DetailRow label="Server name" value={record.serverName} />
           <DetailRow label="Database name" value={record.databaseName} />
           <DetailRow label="Authentication method" value={record.authenticationMethod} />
-          <DetailRow label="Credential reference" value={record.credentialRef} empty="Not used" />
+          <DetailRow
+            label="Credential status"
+            value={
+              record.authenticationMethod !== 'Secret'
+                ? 'Not used'
+                : record.hasCredential
+                  ? 'Saved encrypted'
+                  : 'Password required for each operation'
+            }
+          />
         </dl>
 
         <ConfirmDeleteForm

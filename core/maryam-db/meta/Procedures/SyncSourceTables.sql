@@ -9,9 +9,10 @@ CREATE PROCEDURE [meta].[SyncSourceTables]
     @ExpectedDatabaseName           NVARCHAR (128),
     @ExpectedAuthenticationMethod   VARCHAR (20),
     @ExpectedLoginName              NVARCHAR (128),
-    @ExpectedCredentialRef          NVARCHAR (400),
+    @ExpectedHasCredential          BIT,
     @ExpectedRequiresEncryption     BIT,
     @ExpectedAllowUntrustedCertificate BIT,
+    @CredentialCiphertext           VARBINARY (MAX) = NULL,
     @ExistingSourceId               INT = NULL,
     @NewSourceName                  NVARCHAR (100) = NULL,
     @TablesJson                     NVARCHAR (MAX),
@@ -178,12 +179,13 @@ BEGIN
 
         DECLARE @ClientId INT, @ConnectionName NVARCHAR (100), @DatabaseEngine VARCHAR (20),
                 @ServerName NVARCHAR (256), @Port INT, @DatabaseName NVARCHAR (128),
-                @AuthenticationMethod VARCHAR (20), @LoginName NVARCHAR (128), @CredentialRef NVARCHAR (400),
+                @AuthenticationMethod VARCHAR (20), @LoginName NVARCHAR (128), @HasCredential BIT,
                 @RequiresEncryption BIT, @AllowUntrustedCertificate BIT;
 
         SELECT @ClientId = [ClientId], @ConnectionName = [ConnectionName], @DatabaseEngine = [DatabaseEngine],
                @ServerName = [ServerName], @Port = [Port], @DatabaseName = [DatabaseName],
-               @AuthenticationMethod = [AuthenticationMethod], @LoginName = [LoginName], @CredentialRef = [CredentialRef],
+               @AuthenticationMethod = [AuthenticationMethod], @LoginName = [LoginName],
+               @HasCredential = CASE WHEN [CredentialCiphertext] IS NOT NULL THEN 1 ELSE 0 END,
                @RequiresEncryption = [RequiresEncryption], @AllowUntrustedCertificate = [AllowUntrustedCertificate]
         FROM [cfg].[Connection] WITH (UPDLOCK, HOLDLOCK)
         WHERE [ConnectionId] = @ConnectionId;
@@ -194,16 +196,23 @@ BEGIN
             THROW 51904, @Message, 1;
         END;
 
+        IF @CredentialCiphertext IS NOT NULL
+           AND (@AuthenticationMethod <> 'Secret' OR DATALENGTH(@CredentialCiphertext) = 0)
+        BEGIN
+            SET @Message = N'Connection credentials can be saved only as non-empty encrypted bytes for Secret authentication.';
+            THROW 51023, @Message, 1;
+        END;
+
         IF EXISTS (
             SELECT @ConnectionName COLLATE Latin1_General_BIN2, @DatabaseEngine COLLATE Latin1_General_BIN2,
                    @ServerName COLLATE Latin1_General_BIN2, @Port, @DatabaseName COLLATE Latin1_General_BIN2,
                    @AuthenticationMethod COLLATE Latin1_General_BIN2, @LoginName COLLATE Latin1_General_BIN2,
-                   @CredentialRef COLLATE Latin1_General_BIN2, @RequiresEncryption, @AllowUntrustedCertificate
+                   @HasCredential, @RequiresEncryption, @AllowUntrustedCertificate
             EXCEPT
             SELECT @ExpectedConnectionName COLLATE Latin1_General_BIN2, @ExpectedDatabaseEngine COLLATE Latin1_General_BIN2,
                    @ExpectedServerName COLLATE Latin1_General_BIN2, @ExpectedPort, @ExpectedDatabaseName COLLATE Latin1_General_BIN2,
                    @ExpectedAuthenticationMethod COLLATE Latin1_General_BIN2, @ExpectedLoginName COLLATE Latin1_General_BIN2,
-                   @ExpectedCredentialRef COLLATE Latin1_General_BIN2, @ExpectedRequiresEncryption, @ExpectedAllowUntrustedCertificate
+                   @ExpectedHasCredential, @ExpectedRequiresEncryption, @ExpectedAllowUntrustedCertificate
         )
         BEGIN
             SET @Message = N'Connection ''' + @ConnectionName + N''' changed after the tables were browsed. Browse again.';
@@ -413,6 +422,14 @@ BEGIN
         FROM #WorkColumns AS wc
         INNER JOIN #WorkTables AS wt ON wt.[TableId] = wc.[TableId]
         WHERE wt.[WasExisting] = 1 AND (wc.[ExistingColumnId] IS NULL OR wc.[Changed] = 1);
+
+        IF @CredentialCiphertext IS NOT NULL
+        BEGIN
+            UPDATE [cfg].[Connection]
+            SET [CredentialCiphertext] = @CredentialCiphertext,
+                [CredentialRef] = NULL
+            WHERE [ConnectionId] = @ConnectionId;
+        END;
 
         COMMIT TRANSACTION;
     END TRY

@@ -8,12 +8,12 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigurationStore, ConnectionRecord } from './configuration.js';
-import { connectionInputFromBody, connectionTarget } from './connection-fields.js';
+import { connectionInputFromBody, connectionTarget, testCredentialFromBody } from './connection-fields.js';
 import { connectionOperationCredential } from './connection-operation-credential.js';
 import { driverMessage, sanitizeMessage } from './connection-test/categorize.js';
 import { credentialSecrets, type ConnectionTester } from './connection-test/tester.js';
 import type { ConnectionTarget, TestCredential, TestOutcome } from './connection-test/types.js';
-import type { LocalSecretVault } from './local-secret-vault.js';
+import type { CredentialCipher } from './credential-encryption.js';
 import {
   CONNECTION_NOT_FOUND,
   connectionNotFound,
@@ -29,7 +29,7 @@ export interface ConnectionTestRouteOptions {
   store: ConfigurationStore;
   tester: ConnectionTester;
   pendingTestResults: PendingTestResults;
-  vault?: LocalSecretVault;
+  credentialCipher: CredentialCipher;
 }
 
 // Runs the tester and makes sure nothing secret leaves: every message is sanitized again here, and a tester that
@@ -71,7 +71,7 @@ function targetOf(record: ConnectionRecord): ConnectionTarget {
 
 export function registerConnectionTestRoutes(
   app: FastifyInstance,
-  { store, tester, pendingTestResults, vault }: ConnectionTestRouteOptions,
+  { store, tester, pendingTestResults, credentialCipher }: ConnectionTestRouteOptions,
 ): void {
   app.post('/api/connections/test', async (request, reply) => {
     const body = jsonBody(request);
@@ -79,25 +79,24 @@ export function registerConnectionTestRoutes(
     if ('error' in parsed) return replyWithFieldError(reply, parsed.error);
     const { input } = parsed;
 
+    const password = typeof body.password === 'string' && body.password !== '' ? body.password : '';
+    const credentialCiphertext =
+      input.authenticationMethod === 'Secret'
+        ? credentialCipher.encrypt(password)
+        : null;
+
     // The same rules as saving, from the same procedure: a test and a save can never disagree.
     try {
-      await store.validateConnection(input);
+      await store.validateConnection(input, credentialCiphertext);
     } catch (error) {
       return replyWithMappedError(reply, error);
     }
 
-    const credential = await connectionOperationCredential(
-      vault,
-      input.connectionName ?? '',
-      input.authenticationMethod ?? '',
-      input.credentialRef,
-      body,
-      'test',
-    );
-    if ('error' in credential) return replyWithFieldError(reply, credential.error);
+    const parsedCredential = testCredentialFromBody(input.connectionName ?? '', input.authenticationMethod ?? '', body);
+    if ('error' in parsedCredential) return replyWithFieldError(reply, parsedCredential.error);
 
     const testedTs = pendingTestResults.now();
-    const outcome = await runTest(request, tester, connectionTarget(input), credential.credential, 'unsaved');
+    const outcome = await runTest(request, tester, connectionTarget(input), parsedCredential.credential, 'unsaved');
     if (request.sessionTokenHash) {
       pendingTestResults.remember(request.sessionTokenHash, { fingerprint: connectionFingerprint(input), outcome, testedTs });
     }
@@ -111,10 +110,9 @@ export function registerConnectionTestRoutes(
     if (id === undefined || !record) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
 
     const credential = await connectionOperationCredential(
-      vault,
-      record.connectionName,
-      record.authenticationMethod,
-      record.credentialRef,
+      credentialCipher,
+      store,
+      record,
       jsonBody(request),
       'test',
     );
@@ -123,7 +121,7 @@ export function registerConnectionTestRoutes(
     const testedTs = new Date();
     const outcome = await runTest(request, tester, targetOf(record), credential.credential, id);
     try {
-      await store.recordConnectionTest(id, outcome, testedTs);
+      await store.recordConnectionTest(id, outcome, testedTs, credential.credentialCiphertext);
       const updated = await store.getConnection(id);
       if (!updated) return notFound(reply, CONNECTION_NOT_FOUND, connectionNotFound(connectionId));
       return { outcome, testedTs: updated.lastTest?.testedTs ?? testedTs.toISOString(), connection: updated };

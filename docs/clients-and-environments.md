@@ -8,7 +8,7 @@ All of this configuration lives in the `cfg` schema of the Maryam database. Noth
 | --- | --- |
 | `cfg.Client` | A client: a unique code (letters, digits and underscore, starting with a letter or underscore, up to 30 characters) and a display name. |
 | `cfg.Server` | The one server on which the client's databases are deployed. A server cannot be shared between clients. |
-| `cfg.Connection` | A way to reach a database of the client (warehouse or source): database engine, server, port, database, authentication method, login name, encryption options and, for `Secret`, a credential **reference**. It also keeps the result of its latest test. See [Connections](#connections). |
+| `cfg.Connection` | A way to reach a database of the client (warehouse or source): database engine, server, port, database, authentication method, login name, encryption options and, for `Secret`, an application-encrypted credential. It also keeps the result of its latest test. See [Connections](#connections). |
 | `cfg.Environment` | The three environments: `DEV`, `QA` and `PROD`. No others are allowed. |
 | `cfg.ClientDatabase` | A database of the client: either the warehouse of one environment (role `WAREHOUSE`) or the single common Landing database (role `COMMON_LANDING`). |
 | `cfg.vTopology` (view) | One row per client and environment, with the server, the warehouse database, the common Landing database and the name of the environment Landing schema (`Landing`). |
@@ -19,7 +19,7 @@ Rules enforced by the database:
 - Each environment of a client has its own warehouse database; no database serves two environments.
 - A client has exactly one common Landing database, shared by DEV, QA and PROD, and it is not tied to an environment.
 - Database names are unique per server (case-insensitively).
-- Connections never hold secrets. A credential reference looks like `keyvault://vault-name/secret-name` (a scheme, `://` and a path, with no spaces); a password is rejected.
+- `Secret` passwords are stored only as application-encrypted bytes. Existing `CredentialRef` values remain as legacy markers until a replacement password is saved; they are never resolved or returned, and require password re-entry.
 - The authentication methods of a connection depend on its database engine, and a `Secret` connection records its login name. See [Connections](#connections).
 
 ## Adding a client
@@ -37,14 +37,16 @@ EXEC cfg.AddDatabase @ClientCode = 'ACME', @DatabaseName = N'Acme_DWH_PROD', @Da
 
 EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'CRM',
      @ServerName = N'crm-sql01', @DatabaseName = N'CRM',
-     @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader', @CredentialRef = N'keyvault://acme-kv/crm-login';
+     @AuthenticationMethod = 'Integrated';
 
 EXEC cfg.AddConnection @ClientCode = 'ACME', @ConnectionName = N'Shop',
      @DatabaseEngine = 'PostgreSQL', @ServerName = N'shop-pg01', @Port = 5432, @DatabaseName = N'shop',
-     @AuthenticationMethod = 'Secret', @LoginName = N'shop_reader', @CredentialRef = N'keyvault://acme-kv/shop-login';
+     @AuthenticationMethod = 'ManagedIdentity';
 ```
 
 `cfg.AddClient`, `cfg.AddConnection` and `cfg.AddDatabase` return the identifier of the row they created (`@ClientId`, `@ConnectionId` and `@DatabaseId`, all `OUTPUT`). The other procedures take that identifier when they change or remove the record.
+
+The web application encrypts `Secret` passwords before storing them. Direct SQL callers may supply an already-encrypted `@CredentialCiphertext`, but must never pass a plaintext password. Use the web connection forms to save or replace a `Secret` password.
 
 ## Changing a client
 
@@ -55,7 +57,7 @@ The update procedures apply the same rules as the add procedures.
 | `cfg.UpdateClient` | `@ClientId`, `@ClientCode`, `@DisplayName` | The code and display name of a client. The client keeps its identifier. |
 | `cfg.UpdateServer` | `@ClientId`, `@ServerName` | The name of the client's server. The connections of the same client move to the new name in the same transaction, so they never disagree, and the moved connections become untested. |
 | `cfg.UpdateDatabase` | `@DatabaseId`, `@DatabaseName`, `@DatabaseRole`, `@EnvironmentCode` | The name, role and environment of a recorded database. |
-| `cfg.UpdateConnection` | `@ConnectionId`, `@ConnectionName`, `@ServerName`, `@DatabaseName`, `@AuthenticationMethod`, `@CredentialRef`, `@DatabaseEngine`, `@Port`, `@LoginName`, `@RequiresEncryption`, `@AllowUntrustedCertificate` | Every field of a recorded connection. An optional argument left out takes its default, as in `cfg.AddConnection`. Changing a value used to reach the database clears the latest test result. |
+| `cfg.UpdateConnection` | `@ConnectionId`, `@ConnectionName`, `@ServerName`, `@DatabaseName`, `@AuthenticationMethod`, `@CredentialCiphertext`, `@DatabaseEngine`, `@Port`, `@LoginName`, `@RequiresEncryption`, `@AllowUntrustedCertificate` | Every field of a recorded connection. An optional argument left out takes its default, as in `cfg.AddConnection`; an existing encrypted credential is preserved when no replacement is supplied. A legacy reference requires a replacement encrypted credential. Changing a value used to reach the database clears the latest test result. |
 | `cfg.UpdateEnvironment` | `@EnvironmentCode`, `@EnvironmentName`, `@SortOrder` | The display name and sort order of `DEV`, `QA` or `PROD`. The code never changes, and no environment can be added or removed. |
 
 ```sql
@@ -68,7 +70,7 @@ EXEC cfg.UpdateServer @ClientId = @ClientId, @ServerName = N'acme-sql02';
 EXEC cfg.UpdateDatabase @DatabaseId = @DatabaseId, @DatabaseName = N'Acme_DWH_QA', @DatabaseRole = 'WAREHOUSE', @EnvironmentCode = 'QA';
 EXEC cfg.UpdateConnection @ConnectionId = @ConnectionId, @ConnectionName = N'CRM',
      @ServerName = N'acme-sql02', @DatabaseName = N'CRM',
-     @AuthenticationMethod = 'Secret', @LoginName = N'crm_reader', @CredentialRef = N'keyvault://acme-kv/crm-login';
+     @AuthenticationMethod = 'Integrated';
 EXEC cfg.UpdateEnvironment @EnvironmentCode = 'QA', @EnvironmentName = N'Quality Assurance', @SortOrder = 2;
 ```
 
@@ -84,7 +86,8 @@ A connection describes how to reach one database. Recording it never connects to
 | `DatabaseName` | The database to open, or `NULL` for the engine's default: the login's default database on SQL Server, `postgres` on PostgreSQL. | `NULL` |
 | `AuthenticationMethod` | See the table below. | |
 | `LoginName` | The user name for `Secret` authentication. Required and not blank for `Secret`, and must be `NULL` for the other methods. A login name is not a secret. | `NULL` |
-| `CredentialRef` | For `Secret`, a reference to where the password is kept, such as `keyvault://vault/secret`. Never the password itself. | `NULL` |
+| `CredentialCiphertext` | Application-encrypted password for `Secret`; never plaintext. The value is not returned by the API. | `NULL` |
+| `CredentialRef` | Legacy marker only for existing `Secret` rows. It is not resolved or returned and is cleared when an encrypted replacement is saved. | `NULL` |
 | `RequiresEncryption` | `1` to encrypt the connection (SQL Server `encrypt`, PostgreSQL `ssl`). | `1` |
 | `AllowUntrustedCertificate` | `1` to accept the server certificate without validating it, for example a self-signed one (SQL Server `trustServerCertificate`, PostgreSQL `rejectUnauthorized = false`). | `0` |
 
@@ -92,7 +95,7 @@ Authentication methods allowed by engine:
 
 | Method | SQL Server | PostgreSQL | Meaning |
 | --- | --- | --- | --- |
-| `Secret` | yes | yes | Login name and password. The password is never stored: `CredentialRef` says where it is kept. |
+| `Secret` | yes | yes | Login name and password. The application stores the password only as authenticated ciphertext. |
 | `Integrated` | yes | no | Windows authentication. The web application tests it through NTLM with a domain account typed for the test. |
 | `ManagedIdentity` | yes | yes | An Azure managed identity. Recordable, but not testable yet. |
 
@@ -107,7 +110,7 @@ Each connection keeps the result of its latest test, and only the latest:
 | `LastTestFailureCategory` | For a failed test only: `Unreachable`, `LoginFailed`, `DatabaseNotFound`, `Timeout`, `Encryption`, `UnsupportedAuthentication` or `Other`. |
 | `LastTestMessage` | The server version on success, or a short message without secrets on failure. |
 
-A new connection is untested. The result is cleared, and the connection becomes untested again, when any value used to reach the database changes through `cfg.UpdateConnection`: the engine, server, port, database, authentication method, login name, credential reference or either encryption option. The comparison is case-sensitive. Renaming the connection alone keeps the result. `cfg.UpdateServer` clears it on the connections it moves to the new server name.
+A new connection is untested. The result is cleared, and the connection becomes untested again, when any value used to reach the database changes through `cfg.UpdateConnection`: the engine, server, port, database, authentication method, login name, encrypted credential or either encryption option. The comparison is case-sensitive. Renaming the connection alone keeps the result. `cfg.UpdateServer` clears it on the connections it moves to the new server name.
 
 ### Validating and recording tests
 
@@ -186,8 +189,7 @@ The `cfg` procedures raise two blocks of errors.
 | `51013` | The server name is blank. |
 | `51020` | `AddConnection`: the client does not exist. |
 | `51021` | The client already has a connection with this name. |
-| `51022` | The credential reference is not a reference such as `keyvault://vault/secret`; a secret value is rejected and never echoed. |
-| `51023` | A connection has a credential reference when it must not, or lacks one when its method is `Secret`. |
+| `51023` | A `Secret` connection lacks an encrypted credential, or a non-Secret connection has one. A legacy reference must be replaced before saving. |
 | `51024` | The server name of a connection is blank. |
 | `51025` | The authentication method is unknown. |
 | `51026` | The connection name is blank. |

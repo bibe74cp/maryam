@@ -26,7 +26,7 @@ import type { TestOutcome } from '../connection-test/types.js';
 import type { PendingTestResults } from '../pending-test-results.js';
 import type { SchemaDiscoverer } from '../schema-discovery/types.js';
 import type { SchemaMetadataStore } from '../schema-metadata.js';
-import type { LocalSecretVault } from '../local-secret-vault.js';
+import { createCredentialCipher } from '../credential-encryption.js';
 import { SESSION_COOKIE_NAME } from '../session.js';
 
 // A procedure error as mssql presents it: the THROW number and the THROW message.
@@ -38,7 +38,6 @@ const CLIENT_CODE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DATABASE_ROLES = ['WAREHOUSE', 'COMMON_LANDING'];
 const AUTHENTICATION_METHODS = ['Secret', 'ManagedIdentity', 'Integrated'];
 const DATABASE_ENGINES = ['SQL Server', 'PostgreSQL'];
-const CREDENTIAL_REFERENCE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/;
 
 // An in-memory stand-in for the mssql store that holds the same rules and error numbers as the cfg procedures.
 export class FakeConfigurationStore implements ConfigurationStore {
@@ -46,6 +45,7 @@ export class FakeConfigurationStore implements ConfigurationStore {
   readonly servers = new Map<number, ServerRecord>();
   readonly databases = new Map<number, ClientDatabaseRecord>();
   readonly connections = new Map<number, ConnectionRecord>();
+  readonly credentialCiphertexts = new Map<number, Buffer>();
   // Inserted out of order to show that listing sorts by sort order.
   readonly environments = new Map<string, EnvironmentRecord>([
     ['PROD', { environmentCode: 'PROD', environmentName: 'Production', sortOrder: 3 }],
@@ -217,27 +217,57 @@ export class FakeConfigurationStore implements ConfigurationStore {
     return this.connections.get(connectionId);
   }
 
-  async addConnection(input: ConnectionInput): Promise<number> {
+  async getConnectionCredentialCiphertext(connectionId: number): Promise<Buffer | null> {
+    const ciphertext = this.credentialCiphertexts.get(connectionId);
+    return ciphertext ? Buffer.from(ciphertext) : null;
+  }
+
+  async saveConnectionCredentialCiphertext(connectionId: number, credentialCiphertext: Buffer): Promise<void> {
+    const existing = this.connections.get(connectionId);
+    if (!existing) throw sqlError(51904, `Connection '${connectionId}' does not exist.`);
+    if (existing.authenticationMethod !== 'Secret' || credentialCiphertext.length === 0) {
+      throw sqlError(51023, 'Connection credentials can be saved only as non-empty encrypted bytes for Secret authentication.');
+    }
+    this.credentialCiphertexts.set(connectionId, Buffer.from(credentialCiphertext));
+    this.connections.set(connectionId, { ...existing, hasCredential: true });
+  }
+
+  async addConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<number> {
     const clientCode = input.clientCode ?? '';
     const client = this.findClientByCode(clientCode);
     if (!client) throw sqlError(51020, `Client '${clientCode}' does not exist.`);
     const fields = requireConnectionFields(input);
+    validateCredentialCiphertext(fields.authenticationMethod, credentialCiphertext, fields.connectionName);
     this.requireNoConnectionConflict(client, undefined, fields);
     const connectionId = this.newId();
-    this.connections.set(connectionId, { connectionId, clientId: client.clientId, clientCode, ...fields, lastTest: null });
+    this.connections.set(connectionId, {
+      connectionId,
+      clientId: client.clientId,
+      clientCode,
+      ...fields,
+      hasCredential: credentialCiphertext !== null,
+      lastTest: null,
+    });
+    if (credentialCiphertext !== null) this.credentialCiphertexts.set(connectionId, Buffer.from(credentialCiphertext));
     return connectionId;
   }
 
-  async validateConnection(input: ConnectionInput): Promise<void> {
+  async validateConnection(input: ConnectionInput, credentialCiphertext: Buffer | null): Promise<void> {
     this.validations += 1;
     const clientCode = input.clientCode ?? '';
     const client = this.findClientByCode(clientCode);
     if (!client) throw sqlError(51020, `Client '${clientCode}' does not exist.`);
     const fields = requireConnectionFields(input);
+    validateCredentialCiphertext(fields.authenticationMethod, credentialCiphertext, fields.connectionName);
     this.requireNoConnectionConflict(client, undefined, fields);
   }
 
-  async recordConnectionTest(connectionId: number, outcome: TestOutcome, testedTs?: Date): Promise<void> {
+  async recordConnectionTest(
+    connectionId: number,
+    outcome: TestOutcome,
+    testedTs?: Date,
+    credentialCiphertext?: Buffer | null,
+  ): Promise<void> {
     const existing = this.connections.get(connectionId);
     if (!existing) throw sqlError(51904, `Connection '${connectionId}' does not exist.`);
     this.recordedTests.push({ connectionId, outcome, testedTs });
@@ -245,6 +275,10 @@ export class FakeConfigurationStore implements ConfigurationStore {
     const when = new Date(Math.floor((testedTs ?? new Date()).getTime() / 1000) * 1000);
     this.connections.set(connectionId, {
       ...existing,
+      hasCredential:
+        outcome.succeeded && credentialCiphertext !== null && credentialCiphertext !== undefined
+          ? true
+          : existing.hasCredential,
       lastTest: {
         testedTs: when.toISOString(),
         status: outcome.succeeded ? 'Succeeded' : 'Failed',
@@ -252,16 +286,22 @@ export class FakeConfigurationStore implements ConfigurationStore {
         message: outcome.succeeded ? outcome.serverVersion : outcome.message,
       },
     });
+    if (outcome.succeeded && credentialCiphertext) {
+      this.credentialCiphertexts.set(connectionId, Buffer.from(credentialCiphertext));
+    }
   }
 
-  async updateConnection(connectionId: number, input: ConnectionChange): Promise<void> {
+  async updateConnection(connectionId: number, input: ConnectionChange, credentialCiphertext: Buffer | null): Promise<void> {
     const existing = this.connections.get(connectionId);
     if (!existing) throw sqlError(51904, `Connection '${connectionId}' does not exist.`);
     const fields = requireConnectionFields(input);
     const client = this.clients.get(existing.clientId);
     if (client) this.requireNoConnectionConflict(client, connectionId, fields);
+    const existingCiphertext = this.credentialCiphertexts.get(connectionId) ?? null;
+    const nextCiphertext = fields.authenticationMethod === 'Secret' ? credentialCiphertext ?? existingCiphertext : null;
+    validateCredentialCiphertext(fields.authenticationMethod, nextCiphertext, fields.connectionName);
     // Any change to how the database is reached clears the latest test; a rename alone keeps it.
-    const reachability = (record: ConnectionFields) =>
+    const reachability = (record: ConnectionFields & Pick<ConnectionRecord, 'hasCredential'>) =>
       JSON.stringify([
         record.databaseEngine,
         record.serverName,
@@ -269,12 +309,22 @@ export class FakeConfigurationStore implements ConfigurationStore {
         record.databaseName,
         record.authenticationMethod,
         record.loginName,
-        record.credentialRef,
+        record.hasCredential,
         record.requiresEncryption,
         record.allowUntrustedCertificate,
       ]);
-    const changed = reachability(existing) !== reachability(fields);
-    this.connections.set(connectionId, { ...existing, ...fields, lastTest: changed ? null : existing.lastTest });
+    const changed =
+      reachability(existing) !==
+        reachability({ ...fields, hasCredential: nextCiphertext !== null }) ||
+      !sameCiphertext(existingCiphertext, nextCiphertext);
+    this.connections.set(connectionId, {
+      ...existing,
+      ...fields,
+      hasCredential: nextCiphertext !== null,
+      lastTest: changed ? null : existing.lastTest,
+    });
+    if (nextCiphertext === null) this.credentialCiphertexts.delete(connectionId);
+    else this.credentialCiphertexts.set(connectionId, Buffer.from(nextCiphertext));
   }
 
   async deleteConnection(connectionId: number): Promise<void> {
@@ -403,7 +453,6 @@ type ConnectionFields = Pick<
   | 'databaseName'
   | 'authenticationMethod'
   | 'loginName'
-  | 'credentialRef'
   | 'requiresEncryption'
   | 'allowUntrustedCertificate'
 >;
@@ -414,7 +463,7 @@ function requireConnectionFields(input: ConnectionValues): ConnectionFields {
   const databaseEngine = input.databaseEngine ?? 'NULL';
   const serverName = input.serverName ?? '';
   const authenticationMethod = input.authenticationMethod ?? 'NULL';
-  const { credentialRef, loginName, port } = input;
+  const { loginName, port } = input;
   if (connectionName.trim() === '') {
     throw sqlError(51026, `Connection name '${connectionName}' is not valid: it must not be blank.`);
   }
@@ -429,19 +478,6 @@ function requireConnectionFields(input: ConnectionValues): ConnectionFields {
   }
   if (!AUTHENTICATION_METHODS.includes(authenticationMethod)) {
     throw sqlError(51025, `Authentication method '${authenticationMethod}' is unknown. Use Secret, ManagedIdentity or Integrated.`);
-  }
-  if (credentialRef !== null && !CREDENTIAL_REFERENCE.test(credentialRef)) {
-    // The rejected value is not echoed: it may be a real secret.
-    throw sqlError(
-      51022,
-      `The credential reference of connection '${connectionName}' must be a reference such as keyvault://vault/secret, not a secret value.`,
-    );
-  }
-  if ((authenticationMethod === 'Secret') !== (credentialRef !== null)) {
-    throw sqlError(
-      51023,
-      `Connection '${connectionName}' needs a credential reference when its authentication method is Secret, and must have none otherwise.`,
-    );
   }
   if (databaseEngine === 'PostgreSQL' && authenticationMethod === 'Integrated') {
     throw sqlError(51028, `Authentication method 'Integrated' is not allowed for database engine 'PostgreSQL'. Use Secret or ManagedIdentity.`);
@@ -458,10 +494,22 @@ function requireConnectionFields(input: ConnectionValues): ConnectionFields {
     databaseName: input.databaseName,
     authenticationMethod,
     loginName,
-    credentialRef,
     requiresEncryption: input.requiresEncryption,
     allowUntrustedCertificate: input.allowUntrustedCertificate,
   };
+}
+
+function validateCredentialCiphertext(authenticationMethod: string, ciphertext: Buffer | null, connectionName: string): void {
+  if ((authenticationMethod === 'Secret') !== (ciphertext !== null)) {
+    throw sqlError(
+      51023,
+      `Connection '${connectionName}' needs an encrypted credential when its authentication method is Secret, and must have none otherwise.`,
+    );
+  }
+}
+
+function sameCiphertext(left: Buffer | null, right: Buffer | null): boolean {
+  return left === null ? right === null : right !== null && left.equals(right);
 }
 
 // Accepts any session token, which lets the route tests call the API as a signed-in user.
@@ -490,7 +538,6 @@ export interface TestAppOptions {
   pendingTestResults?: PendingTestResults;
   schemaMetadataStore?: SchemaMetadataStore;
   schemaDiscoverer?: SchemaDiscoverer;
-  localSecretVault?: LocalSecretVault;
 }
 
 export function appWith(
@@ -501,19 +548,18 @@ export function appWith(
     pendingTestResults,
     schemaMetadataStore,
     schemaDiscoverer,
-    localSecretVault,
   }: TestAppOptions = {},
 ) {
   return buildApp({
     checkDatabase: async () => {},
     authStore: signedInAuthStore,
     configurationStore: store,
+    credentialCipher: createCredentialCipher(Buffer.alloc(32)),
     logger,
     connectionTester,
     ...(pendingTestResults ? { pendingTestResults } : {}),
     ...(schemaMetadataStore ? { schemaMetadataStore } : {}),
     ...(schemaDiscoverer ? { schemaDiscoverer } : {}),
-    ...(localSecretVault ? { localSecretVault } : {}),
   });
 }
 
@@ -555,7 +601,7 @@ export function seededStore(): FakeConfigurationStore {
     databaseName: 'AcmeWarehouse',
     authenticationMethod: 'Secret',
     loginName: 'maryam_loader',
-    credentialRef: 'keyvault://maryam-dev/sql-password',
+    hasCredential: false,
     requiresEncryption: true,
     allowUntrustedCertificate: false,
     lastTest: null,

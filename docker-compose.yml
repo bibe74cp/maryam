@@ -87,8 +87,7 @@ services:
       DB_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (copy .env.example to .env)}
       DB_NAME: ${MSSQL_DATABASE:-Maryam}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
-      VAULT_BRIDGE_URL: ${VAULT_BRIDGE_URL:-http://host.docker.internal:3101}
-      VAULT_BRIDGE_TOKEN: ${VAULT_BRIDGE_TOKEN:-}
+      CONNECTION_CREDENTIAL_ENCRYPTION_KEY: ${CONNECTION_CREDENTIAL_ENCRYPTION_KEY:?Set CONNECTION_CREDENTIAL_ENCRYPTION_KEY in .env (see .env.example)}
     ports:
       # Loopback only: the backend is not reachable from the network.
       - "127.0.0.1:${BACKEND_PORT:-3000}:3000"

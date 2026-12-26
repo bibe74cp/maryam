@@ -74,7 +74,6 @@ export function connectionValuesFromBody(body: JsonObject): { values: Connection
       databaseName: textField(body, 'databaseName'),
       authenticationMethod: textField(body, 'authenticationMethod'),
       loginName: textField(body, 'loginName'),
-      credentialRef: textField(body, 'credentialRef'),
       requiresEncryption: booleanField(body, 'requiresEncryption', true),
       allowUntrustedCertificate: booleanField(body, 'allowUntrustedCertificate', false),
     },
