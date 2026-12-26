@@ -28,3 +28,8 @@ SET @FilledLoginNames = @@ROWCOUNT;
 IF @FilledLoginNames > 0
     PRINT N'Post-deployment: ' + CAST(@FilledLoginNames AS NVARCHAR (20))
         + N' Secret connection(s) had no login name; it was set to the connection name. Review and correct them.';
+
+-- Existing key columns default to unsynchronized when the new flag is added; preserve their previous behavior.
+UPDATE [meta].[SourceColumn]
+SET [IsSynchronized] = 1
+WHERE [IsKey] = 1 AND [IsSynchronized] = 0;

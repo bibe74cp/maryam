@@ -9,6 +9,7 @@ CREATE TABLE [meta].[SourceColumn]
     [IsNullable]      BIT            NOT NULL,
     [OrdinalPosition] INT            NOT NULL,
     [IsKey]           BIT            NOT NULL CONSTRAINT [DF_SourceColumn_IsKey] DEFAULT (0),
+    [IsSynchronized]  BIT            NOT NULL CONSTRAINT [DF_SourceColumn_IsSynchronized] DEFAULT (0),
     [ModifiedBy]      SYSNAME        NOT NULL CONSTRAINT [DF_SourceColumn_ModifiedBy] DEFAULT (SUSER_SNAME()),
     [ValidFrom]       DATETIME2      GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
     [ValidTo]         DATETIME2      GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,

@@ -97,11 +97,12 @@ BEGIN
         [DataType]        NVARCHAR (4000) NOT NULL,
         [IsNullable]      BIT             NULL,
         [OrdinalPosition] INT             NULL,
-        [IsPrimaryKey]    BIT             NULL
+        [IsPrimaryKey]    BIT             NULL,
+        [IsSynchronized]  BIT             NULL
     );
 
-    INSERT INTO #IncomingColumns ([TableIndex], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsPrimaryKey])
-    SELECT t.[TableIndex], c.[ColumnName], c.[DataType], c.[IsNullable], c.[OrdinalPosition], c.[IsPrimaryKey]
+    INSERT INTO #IncomingColumns ([TableIndex], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsPrimaryKey], [IsSynchronized])
+    SELECT t.[TableIndex], c.[ColumnName], c.[DataType], c.[IsNullable], c.[OrdinalPosition], c.[IsPrimaryKey], c.[IsSynchronized]
     FROM #IncomingTables AS t
     CROSS APPLY OPENJSON(t.[ColumnsJson]) WITH
     (
@@ -109,7 +110,8 @@ BEGIN
         [DataType]        NVARCHAR (4000) '$.dataType',
         [IsNullable]      BIT             '$.isNullable',
         [OrdinalPosition] INT             '$.ordinalPosition',
-        [IsPrimaryKey]    BIT             '$.isPrimaryKey'
+        [IsPrimaryKey]    BIT             '$.isPrimaryKey',
+        [IsSynchronized]  BIT             '$.isSynchronized'
     ) AS c;
 
     IF EXISTS (
@@ -282,22 +284,26 @@ BEGIN
             [IsNullable]        BIT             NOT NULL,
             [OrdinalPosition]   INT             NOT NULL,
             [IsPrimaryKey]      BIT             NOT NULL,
+            [IsSynchronized]    BIT             NOT NULL,
             [ExistingColumnId]  INT             NULL,
             [ExistingIsKey]     BIT             NULL,
+            [ExistingIsSynchronized] BIT        NULL,
             [ExistingOrdinal]   INT             NULL,
             [ExistingDataType]  NVARCHAR (128)  NULL,
             [ExistingIsNullable] BIT            NULL,
             [Changed]           BIT             NOT NULL DEFAULT (0)
         );
 
-        INSERT INTO #WorkColumns ([TableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsPrimaryKey])
+        INSERT INTO #WorkColumns ([TableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsPrimaryKey], [IsSynchronized])
         SELECT [TableIndex], CAST([ColumnName] AS NVARCHAR (128)), CAST([DataType] AS NVARCHAR (128)),
-               [IsNullable], [OrdinalPosition], [IsPrimaryKey]
+               [IsNullable], [OrdinalPosition], [IsPrimaryKey],
+               CASE WHEN [IsPrimaryKey] = 1 THEN 1 ELSE ISNULL([IsSynchronized], 0) END
         FROM #IncomingColumns;
 
         UPDATE wc
         SET [ExistingColumnId] = col.[SourceColumnId],
             [ExistingIsKey] = col.[IsKey],
+            [ExistingIsSynchronized] = col.[IsSynchronized],
             [ExistingOrdinal] = col.[OrdinalPosition],
             [ExistingDataType] = col.[DataType],
             [ExistingIsNullable] = col.[IsNullable]
@@ -357,6 +363,7 @@ BEGIN
                 [DataType] COLLATE Latin1_General_BIN2 <> [ExistingDataType] COLLATE Latin1_General_BIN2
                 OR [IsNullable] <> [ExistingIsNullable]
                 OR [OrdinalPosition] <> [ExistingOrdinal]
+                OR [IsSynchronized] <> [ExistingIsSynchronized]
             ) THEN 1 ELSE 0 END;
 
         DECLARE @MaxPosition BIGINT = 0, @MovedCount INT = 0;
@@ -405,14 +412,15 @@ BEGIN
         UPDATE col
         SET [DataType] = wc.[DataType],
             [IsNullable] = wc.[IsNullable],
-            [OrdinalPosition] = wc.[OrdinalPosition]
+            [OrdinalPosition] = wc.[OrdinalPosition],
+            [IsSynchronized] = wc.[IsSynchronized]
         FROM [meta].[SourceColumn] AS col
         INNER JOIN #WorkColumns AS wc ON wc.[ExistingColumnId] = col.[SourceColumnId]
         WHERE wc.[Changed] = 1;
         SET @ColumnsUpdated = @@ROWCOUNT;
 
-        INSERT INTO [meta].[SourceColumn] ([SourceTableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey])
-        SELECT wt.[ExistingTableId], wc.[ColumnName], wc.[DataType], wc.[IsNullable], wc.[OrdinalPosition], wc.[IsPrimaryKey]
+        INSERT INTO [meta].[SourceColumn] ([SourceTableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey], [IsSynchronized])
+        SELECT wt.[ExistingTableId], wc.[ColumnName], wc.[DataType], wc.[IsNullable], wc.[OrdinalPosition], wc.[IsPrimaryKey], wc.[IsSynchronized]
         FROM #WorkColumns AS wc
         INNER JOIN #WorkTables AS wt ON wt.[TableId] = wc.[TableId]
         WHERE wc.[ExistingColumnId] IS NULL;

@@ -35,6 +35,7 @@ interface SelectedTableRequest {
   schemaName: string;
   tableName: string;
   landingScope: string;
+  synchronizedColumnNames: string[];
 }
 
 function fieldError(code: string, error: string): FieldError {
@@ -93,6 +94,7 @@ export function parseSelectedTables(body: JsonObject): { tables: SelectedTableRe
     const schemaName = record.schemaName;
     const tableName = record.tableName;
     const landingScope = record.landingScope;
+    const rawSynchronizedColumnNames = record.synchronizedColumnNames;
     if (!validName(schemaName) || !validName(tableName)) {
       return { error: fieldError('51093', 'A selected table has an invalid schema or table name.') };
     }
@@ -104,13 +106,32 @@ export function parseSelectedTables(body: JsonObject): { tables: SelectedTableRe
         ),
       };
     }
+    if (!Array.isArray(rawSynchronizedColumnNames)) {
+      return {
+        error: fieldError('51093', `Synchronization choices for table ${schemaName}.${tableName} are not valid.`),
+      };
+    }
+    const synchronizedColumnNames: string[] = [];
+    for (const name of rawSynchronizedColumnNames) {
+      if (!validName(name)) {
+        return {
+          error: fieldError('51093', `Synchronization choices for table ${schemaName}.${tableName} are not valid.`),
+        };
+      }
+      synchronizedColumnNames.push(name);
+    }
+    if (new Set(synchronizedColumnNames).size !== synchronizedColumnNames.length) {
+      return {
+        error: fieldError('51093', `A column of table ${schemaName}.${tableName} is selected more than once.`),
+      };
+    }
     const key = `${schemaName.toLowerCase()}\u0000${tableName.toLowerCase()}`;
     if (seen.has(key)) {
       return { error: fieldError('51093', `Table ${schemaName}.${tableName} is selected more than once.`) };
     }
     seen.add(key);
-    // Deliberately keep only the table identity and the landing scope: the backend discovers columns afresh.
-    tables.push({ schemaName, tableName, landingScope });
+    // Keep only identities and user choices: the backend resolves every definition from fresh discovery.
+    tables.push({ schemaName, tableName, landingScope, synchronizedColumnNames });
   }
   return { tables };
 }
@@ -294,11 +315,26 @@ export function registerSchemaDiscoveryRoutes(
           ),
         );
       }
+      const freshColumnNames = new Set(fresh.columns.map((column) => column.columnName));
+      const unknownColumn = selected.synchronizedColumnNames.find((columnName) => !freshColumnNames.has(columnName));
+      if (unknownColumn !== undefined) {
+        return replyWithFieldError(
+          reply,
+          fieldError(
+            '51093',
+            `Column ${unknownColumn} is no longer visible in table ${selected.schemaName}.${selected.tableName}. Browse tables again before synchronizing.`,
+          ),
+        );
+      }
+      const synchronizedColumnNames = new Set(selected.synchronizedColumnNames);
       selectedTables.push({
         schemaName: fresh.schemaName,
         tableName: fresh.tableName,
         landingScope: selected.landingScope,
-        columns: fresh.columns,
+        columns: fresh.columns.map((column) => ({
+          ...column,
+          isSynchronized: column.isPrimaryKey || synchronizedColumnNames.has(column.columnName),
+        })),
       });
     }
 

@@ -62,18 +62,18 @@ BEGIN
     EXEC tSQLt.AssertEqualsString @Expected = '0xAABBCC', @Actual = @StoredCredentialHex;
     EXEC tSQLt.AssertEquals @Expected = NULL, @Actual = @LegacyReference;
 
-    SELECT t.[SchemaName], t.[TableName], t.[LandingScope], c.[ColumnName], c.[DataType], c.[IsNullable], c.[OrdinalPosition], c.[IsKey]
+    SELECT t.[SchemaName], t.[TableName], t.[LandingScope], c.[ColumnName], c.[DataType], c.[IsNullable], c.[OrdinalPosition], c.[IsKey], c.[IsSynchronized]
     INTO #Actual
     FROM meta.SourceColumn AS c
     JOIN meta.SourceTable AS t ON t.[SourceTableId] = c.[SourceTableId]
     WHERE t.[SourceId] = @SourceId;
 
     SELECT * INTO #Expected FROM (VALUES
-        (N'dbo', N'Customers', 'COMMON', N'CustomerId', N'int', 0, 1, 1),
-        (N'dbo', N'Customers', 'COMMON', N'Name', N'nvarchar(100)', 1, 2, 0),
-        (N'sales', N'Orders', 'ENVIRONMENT', N'OrderId', N'bigint', 0, 1, 1),
-        (N'sales', N'Orders', 'ENVIRONMENT', N'Amount', N'decimal(18,2)', 1, 2, 0)
-    ) AS x ([SchemaName], [TableName], [LandingScope], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey]);
+        (N'dbo', N'Customers', 'COMMON', N'CustomerId', N'int', 0, 1, 1, 1),
+        (N'dbo', N'Customers', 'COMMON', N'Name', N'nvarchar(100)', 1, 2, 0, 0),
+        (N'sales', N'Orders', 'ENVIRONMENT', N'OrderId', N'bigint', 0, 1, 1, 1),
+        (N'sales', N'Orders', 'ENVIRONMENT', N'Amount', N'decimal(18,2)', 1, 2, 0, 0)
+    ) AS x ([SchemaName], [TableName], [LandingScope], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey], [IsSynchronized]);
     EXEC tSQLt.AssertEqualsTable @Expected = '#Expected', @Actual = '#Actual';
 END;
 GO
@@ -259,9 +259,9 @@ BEGIN
     DECLARE @ColumnId INT = (SELECT [SourceColumnId] FROM meta.SourceColumn WHERE [ColumnName] = N'Amount');
     DECLARE @TableId INT = (SELECT [SourceTableId] FROM meta.SourceTable WHERE [TableName] = N'Customers');
     DECLARE @ConnectionId INT = (SELECT [ConnectionId] FROM cfg.Connection WHERE [ConnectionName] = N'CRM' AND [ClientId] = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME'));
-    DECLARE @Tables NVARCHAR (MAX) = N'[{"schemaName":"dbo","tableName":"Customers","landingScope":"COMMON","columns":[{"columnName":"Amount","dataType":"decimal(18,2)","isNullable":false,"ordinalPosition":1,"isPrimaryKey":false}]}]';
+    DECLARE @Tables NVARCHAR (MAX) = N'[{"schemaName":"dbo","tableName":"Customers","landingScope":"COMMON","columns":[{"columnName":"Amount","dataType":"decimal(18,2)","isNullable":false,"ordinalPosition":1,"isPrimaryKey":false,"isSynchronized":true}]}]';
     DECLARE @ResultSourceId INT, @A INT, @B INT, @C INT, @D INT;
-    DECLARE @ActualColumnId INT, @ActualDataType NVARCHAR (128), @ActualIsKey BIT, @ActualTableId INT, @ActualScope VARCHAR (11);
+    DECLARE @ActualColumnId INT, @ActualDataType NVARCHAR (128), @ActualIsKey BIT, @ActualIsSynchronized BIT, @ActualTableId INT, @ActualScope VARCHAR (11);
 
     EXEC meta.SyncSourceTables @ConnectionId = @ConnectionId, @ExpectedConnectionName = N'CRM', @ExpectedDatabaseEngine = 'SQL Server',
         @ExpectedServerName = N'crm-sql01', @ExpectedPort = NULL, @ExpectedDatabaseName = N'CRM',
@@ -272,13 +272,14 @@ BEGIN
 
     EXEC tSQLt.AssertEquals @Expected = 1, @Actual = @D;
     EXEC tSQLt.AssertEquals @Expected = 1, @Actual = @B;
-    SELECT @ActualColumnId = [SourceColumnId], @ActualDataType = [DataType], @ActualIsKey = [IsKey]
+    SELECT @ActualColumnId = [SourceColumnId], @ActualDataType = [DataType], @ActualIsKey = [IsKey], @ActualIsSynchronized = [IsSynchronized]
     FROM meta.SourceColumn WHERE [ColumnName] = N'Amount';
     SELECT @ActualTableId = [SourceTableId], @ActualScope = [LandingScope]
     FROM meta.SourceTable WHERE [TableName] = N'Customers';
     EXEC tSQLt.AssertEquals @Expected = @ColumnId, @Actual = @ActualColumnId;
     EXEC tSQLt.AssertEquals @Expected = N'decimal(18,2)', @Actual = @ActualDataType;
     EXEC tSQLt.AssertEquals @Expected = 1, @Actual = @ActualIsKey;
+    EXEC tSQLt.AssertEquals @Expected = 1, @Actual = @ActualIsSynchronized;
     EXEC tSQLt.AssertEquals @Expected = @TableId, @Actual = @ActualTableId;
     EXEC tSQLt.AssertEqualsString @Expected = 'ENVIRONMENT', @Actual = @ActualScope;
 END;
@@ -538,7 +539,7 @@ BEGIN
     EXEC meta.AddSourceColumn @ClientCode = 'ACME', @SourceName = N'SourceCRM', @SchemaName = N'dbo', @TableName = N'Customers',
         @ColumnName = N'Amount', @DataType = N'int', @IsNullable = 0, @OrdinalPosition = 1;
     DECLARE @ConnectionId INT = (SELECT [ConnectionId] FROM cfg.Connection WHERE [ConnectionName] = N'CRM' AND [ClientId] = (SELECT [ClientId] FROM cfg.Client WHERE [ClientCode] = 'ACME'));
-    DECLARE @Tables NVARCHAR (MAX) = N'[{"schemaName":"dbo","tableName":"Customers","landingScope":"COMMON","columns":[{"columnName":"Amount","dataType":"decimal(18,2)","isNullable":false,"ordinalPosition":1,"isPrimaryKey":false}]}]';
+    DECLARE @Tables NVARCHAR (MAX) = N'[{"schemaName":"dbo","tableName":"Customers","landingScope":"COMMON","columns":[{"columnName":"Amount","dataType":"decimal(18,2)","isNullable":false,"ordinalPosition":1,"isPrimaryKey":false,"isSynchronized":true}]}]';
     DECLARE @ResultSourceId INT, @A INT, @B INT, @C INT, @D INT;
 
     WAITFOR DELAY '00:00:00.200';
@@ -550,6 +551,8 @@ BEGIN
         @ColumnsAdded = @C OUTPUT, @ColumnsUpdated = @D OUTPUT;
 
     DECLARE @Previous NVARCHAR (128) = (SELECT TOP (1) [PreviousDataType] FROM meta.vSourceColumnHistory WHERE [ColumnName] = N'Amount' ORDER BY [ChangedAt] DESC);
+    DECLARE @PreviousIsSynchronized BIT = (SELECT TOP (1) [PreviousIsSynchronized] FROM meta.vSourceColumnHistory WHERE [ColumnName] = N'Amount' ORDER BY [ChangedAt] DESC);
     EXEC tSQLt.AssertEqualsString @Expected = N'int', @Actual = @Previous;
+    EXEC tSQLt.AssertEquals @Expected = 0, @Actual = @PreviousIsSynchronized;
 END;
 GO

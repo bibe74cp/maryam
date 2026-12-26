@@ -9,6 +9,7 @@ CREATE PROCEDURE [meta].[AddSourceColumn]
     @IsNullable      BIT,
     @OrdinalPosition INT,
     @IsKey           BIT = 0,
+    @IsSynchronized  BIT = 0,
     @SourceColumnId  INT = NULL OUTPUT
 AS
 BEGIN
@@ -29,8 +30,8 @@ BEGIN
     END;
 
     BEGIN TRY
-        INSERT INTO [meta].[SourceColumn] ([SourceTableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey])
-        VALUES (@SourceTableId, @ColumnName, @DataType, @IsNullable, @OrdinalPosition, ISNULL(@IsKey, 0));
+        INSERT INTO [meta].[SourceColumn] ([SourceTableId], [ColumnName], [DataType], [IsNullable], [OrdinalPosition], [IsKey], [IsSynchronized])
+        VALUES (@SourceTableId, @ColumnName, @DataType, @IsNullable, @OrdinalPosition, ISNULL(@IsKey, 0), ISNULL(@IsSynchronized, 0));
 
         SET @SourceColumnId = SCOPE_IDENTITY();
     END TRY
