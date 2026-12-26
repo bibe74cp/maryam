@@ -5,7 +5,8 @@
 //     -e POSTGRES_TEST_PASSWORD=Maryam-Dev-Postgres-1 backend `
 //     npx tsx --test src/schema-discovery/integration.test.ts
 //
-// SQL Server uses DB_PASSWORD from the backend service (the SQL Server test-container password). Set
+// SQL Server uses MSSQL_SA_PASSWORD, the sa password of the SQL Server test container (the backend itself runs as an
+// application user, so pass it with -e). Set
 // POSTGRES_TEST_PASSWORD to the same value as the postgres-test container when it differs from its default.
 
 import assert from 'node:assert/strict';
@@ -21,7 +22,7 @@ import type { ConnectionTarget, TestCredential } from '../connection-test/types.
 const enabled = process.env.SCHEMA_DISCOVERY_TARGETS === '1';
 const skip = enabled ? false : 'set SCHEMA_DISCOVERY_TARGETS=1 with the isolated sqlserver-test and postgres-test containers running';
 const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
-const sqlServerPassword = process.env.DB_PASSWORD ?? process.env.MSSQL_SA_PASSWORD ?? '';
+const sqlServerPassword = process.env.MSSQL_SA_PASSWORD ?? '';
 const postgresPassword = process.env.POSTGRES_TEST_PASSWORD ?? 'Maryam-Dev-Postgres-1';
 const timeouts = { connectTimeoutMs: 8_000, queryTimeoutMs: 8_000 };
 const discover = createSchemaDiscoverer({ timeouts, overallTimeoutMs: 20_000 });

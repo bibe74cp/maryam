@@ -18,12 +18,14 @@ Copy `.env.example` to `.env` and fill it in. `.env` holds the password, is igno
 | Setting | Required | Meaning |
 | --- | --- | --- |
 | `MSSQL_SA_PASSWORD` | yes | Password of the `sa` login. SQL Server rejects weak passwords: use at least 8 characters, with upper and lower case letters, digits and symbols. |
+| `MARYAM_APP_USER` | no | Name of the application login the web backend uses instead of `sa`, default `maryam_app`. The `deploy` job creates it. |
+| `MARYAM_APP_PASSWORD` | yes | Password of the application login, with the same strength rules as the `sa` password. Changing it and running `deploy` again sets the new password. |
 | `ACCEPT_EULA` | yes | Set it to `Y` once you have read the [SQL Server licence](https://go.microsoft.com/fwlink/?linkid=857698). Nothing in this repository accepts it for you. |
 | `MSSQL_PORT` | no | Port on this machine, default `1433`. Change it if another SQL Server already uses 1433. |
 | `MSSQL_DATABASE` | no | Name of the Maryam database, default `Maryam`. |
 | `POSTGRES_TEST_PASSWORD` | no | Password of the `postgres` user of the `postgres-test` container (see [A PostgreSQL target for connection tests](#a-postgresql-target-for-connection-tests)). Its default is for local development only. |
 
-If the password or the licence answer is missing, `docker-compose up -d` stops with a message before it starts anything. A licence answer other than `Y` keeps SQL Server from starting.
+If a password or the licence answer is missing, `docker-compose up -d` stops with a message before it starts anything. A licence answer other than `Y` keeps SQL Server from starting.
 
 ## Start the database
 

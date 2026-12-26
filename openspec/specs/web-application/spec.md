@@ -96,19 +96,19 @@ The system SHALL let the frontend call the backend by the backend's name on the 
 - **THEN** the page still shows the state of the backend
 
 ### Requirement: Configuration comes from the settings file
-The system SHALL supply the backend's database settings from the same untracked settings file as the database, SHALL document every new setting in the committed example of that file, and SHALL NOT hold a password or any other secret in the repository or in an image.
+The system SHALL supply the backend's database settings from the same untracked settings file as the database, using the application user name and password rather than the `sa` password, SHALL document every new setting in the committed example of that file, and SHALL NOT hold a password or any other secret in the repository or in an image.
 
 #### Scenario: Same credentials as the database
-- **WHEN** the settings file sets the database password
-- **THEN** the backend uses it to connect, and no second copy of the password has to be maintained
+- **WHEN** the settings file sets the application user name and password
+- **THEN** the backend uses them to connect, the deployment creates that user with them, and no second copy of the password has to be maintained
 
 #### Scenario: No secret in the repository or the images
 - **WHEN** the repository files and the layers of the backend and frontend images are inspected
-- **THEN** none of them holds the password
+- **THEN** none of them holds the `sa` password or the application password
 
 #### Scenario: New settings are documented
 - **WHEN** the settings example is read
-- **THEN** every setting added by the web application is listed with its default and what it does
+- **THEN** every setting added by the web application, including the application user name and password, is listed with its default and what it does
 
 ### Requirement: The backend can reach the host credential store through a local bridge
 The Docker-based application SHALL use a separately configured host-side bridge to access Windows Credential Manager, without exposing the bridge to external networks or making the application health endpoint depend on it.

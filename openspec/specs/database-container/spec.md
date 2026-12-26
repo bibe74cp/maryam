@@ -48,15 +48,15 @@ The system SHALL keep the database files in a named volume, so that stopping or 
 - **THEN** the database is created again from the project, without the earlier rows
 
 ### Requirement: Credentials come from an untracked settings file
-The system SHALL read the SQL Server administrator password from an untracked settings file, SHALL provide a committed example of that file, and SHALL refuse to start when the password is not set.
+The system SHALL read the SQL Server administrator password and the application user password from an untracked settings file, SHALL provide a committed example of that file that lists the application user name and password, and SHALL refuse to start when either password is not set.
 
 #### Scenario: Missing password
-- **WHEN** `docker-compose up -d` is run without a password in the settings
-- **THEN** it fails before starting any container, with a message that says the password must be set
+- **WHEN** `docker-compose up -d` is run without the administrator password or the application password in the settings
+- **THEN** it fails before starting any container, with a message that says which password must be set
 
 #### Scenario: No secret in the repository
 - **WHEN** the repository files are inspected
-- **THEN** none of them holds a password, and the real settings file is ignored by version control
+- **THEN** none of them holds a password, the example lists the passwords empty, and the real settings file is ignored by version control
 
 ### Requirement: Licence acceptance is explicit
 The system SHALL start SQL Server only when the user has accepted its licence in the settings file, and SHALL NOT accept it on the user's behalf.

@@ -4,7 +4,7 @@
 //   docker-compose --profile test up -d postgres-test
 //   docker-compose run --rm --no-deps -e CONNECTION_TEST_TARGETS=1 backend npx tsx --test src/connection-test/integration.test.ts
 //
-// The SQL Server password is the backend's DB_PASSWORD (the sa password); the PostgreSQL one is
+// The SQL Server password is MSSQL_SA_PASSWORD (pass it with -e: the backend itself runs as an application user); the PostgreSQL one is
 // POSTGRES_TEST_PASSWORD, or its development default. Host names can be changed with CONNECTION_TEST_SQLSERVER_HOST
 // and CONNECTION_TEST_POSTGRES_HOST.
 
@@ -17,7 +17,7 @@ const enabled = process.env.CONNECTION_TEST_TARGETS === '1';
 const skip = enabled ? false : 'set CONNECTION_TEST_TARGETS=1 with the sqlserver and postgres-test containers running';
 
 const sqlServerHost = process.env.CONNECTION_TEST_SQLSERVER_HOST ?? 'sqlserver';
-const sqlServerPassword = process.env.DB_PASSWORD ?? '';
+const sqlServerPassword = process.env.MSSQL_SA_PASSWORD ?? '';
 const postgresHost = process.env.CONNECTION_TEST_POSTGRES_HOST ?? 'postgres-test';
 const postgresPassword = process.env.POSTGRES_TEST_PASSWORD ?? 'Maryam-Dev-Postgres-1';
 

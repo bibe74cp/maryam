@@ -9,12 +9,18 @@ export interface DatabaseConfig {
   database: string;
 }
 
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name];
+  if (value === undefined || value === '') throw new Error(`${name} must be set (the application database user, not sa).`);
+  return value;
+}
+
 export function readDatabaseConfig(env: NodeJS.ProcessEnv = process.env): DatabaseConfig {
   return {
     host: env.DB_HOST ?? 'localhost',
     port: Number(env.DB_PORT ?? 1433),
-    user: env.DB_USER ?? 'sa',
-    password: env.DB_PASSWORD ?? '',
+    user: required(env, 'DB_USER'),
+    password: required(env, 'DB_PASSWORD'),
     database: env.DB_NAME ?? 'Maryam',
   };
 }
