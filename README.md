@@ -2,131 +2,103 @@
 
 **Build, deploy and maintain data warehouse and data integration projects, on the Microsoft stack and beyond.**
 
-> **Status:** early design. Work started in December 2026. The first public release is planned for **May 12th, 2027**. Nothing described below should be read as already implemented unless it says so.
+> **Status:** active development. The current implementation is a local-development foundation for warehouse configuration and metadata management; it does not yet build or run data pipelines. A first public release is targeted for **May 12th, 2027**.
 
 ## Why "Maryam"?
 
 Maryam is named after [Maryam Mirzakhani](https://en.wikipedia.org/wiki/Maryam_Mirzakhani) (1977–2017), the Iranian mathematician who, in 2014, became the first woman to be awarded the Fields Medal, for her work on the geometry and dynamics of Riemann surfaces and their moduli spaces.
 
-The first public version of this project will be released on **May 12th**, the [Women in Mathematics Day](https://may12.womeninmaths.org/), which marks her birthday. Naming a data tool after a mathematician is a small way to remember that data work, at its core, is about structure, rigor and care.
+The planned first public release date, **May 12th**, is [Women in Mathematics Day](https://may12.womeninmaths.org/), which marks her birthday. Naming a data tool after a mathematician is a small way to remember that data work, at its core, is about structure, rigor and care.
 
-## What is this?
+## What Maryam is today
 
-Maryam is a toolkit and a set of conventions for teams that build and run **data warehouses** and **data integration pipelines**. It is meant to take a project from first source connection to long-term maintenance without every team reinventing the same plumbing.
+Maryam is a SQL Server-centred control and metadata application for teams that manage data warehouse environments. It provides a central **Maryam database** for client configuration and source metadata, a shared **warehouse core** for warehouse identity and load logging, and a web application for managing and exploring that configuration.
 
-The primary target is the **Microsoft data stack**, with **SQL Server** as the warehouse and the central engine. Data is expected to come from many places, not only SQL Server.
+### Available now
 
-### Intended sources
+- **Client and environment registry:** records each client's server, a common Landing database, and separate warehouse databases for the fixed `DEV`, `QA` and `PROD` environments. Database names are recorded, not created or inferred by Maryam.
+- **Connection management:** records SQL Server and PostgreSQL connection settings, authentication options and the latest test result. `Secret` passwords saved for later use are encrypted by the backend; a password is never returned to the UI or API. SQL Server and PostgreSQL connections can be tested.
+- **Warehouse source metadata:** records sources, tables, columns and whether each table lands in the common Landing database or an environment warehouse. The metadata catalog recognises SQL Server, PostgreSQL, MongoDB, Azure and Salesforce source types, but live connection testing and schema discovery currently support only SQL Server and PostgreSQL.
+- **Explicit schema discovery and sync:** for a saved SQL Server or PostgreSQL connection, users can browse visible tables and synchronize selected discovered definitions into metadata. Sync is atomic and non-destructive: it does not delete tables or columns missing from discovery.
+- **Warehouse identity and logging:** the same warehouse-core SQL project can be deployed to each client warehouse. It records warehouse identity and load executions, steps and errors; it does not run the loads itself.
+- **Authenticated web UI:** a TypeScript/Fastify backend and Astro/Tailwind frontend provide sign-in, health status, pages for managing registry records, and a table-browser workflow for source metadata. User accounts are administered through a backend command-line tool.
+- **Local development and tests:** Docker Compose starts the SQL Server 2025 development database, deploys the Maryam database and starts the web application. Database tests run against a separate disposable SQL Server; a PostgreSQL test container is available for connection and discovery checks.
 
-| Source | Notes |
-| --- | --- |
-| SQL Server | The home turf, both as a source and as the target |
-| PostgreSQL | Relational source |
-| MongoDB | Document source, which needs flattening and schema inference |
-| Azure | Azure data services and storage |
-| Salesforce | SaaS / CRM source |
+### What it does not do yet
 
-More sources can be added over time. Adding a new one should be a contained, well-documented task.
+Maryam records configuration and metadata; it does not provision client infrastructure or databases, copy source data, create Landing tables, execute ETL/ELT pipelines or transformations, or deploy warehouse changes to client environments. Monitoring, data-quality checks and broader pipeline build/deployment workflows are future scope, not current features. The local Windows Credential Manager vault is specified in OpenSpec but is not implemented.
 
-### Intended scope
+## Data model at a glance
 
-The project is organised around the three verbs in its tagline:
+The **Maryam database** is the central registry. Its `cfg` schema holds clients, their recorded server, connections and environment databases; `meta` holds source/table/column definitions and landing rules; `app` holds web-application users and sessions. Maryam stores connection test outcomes and encrypted saved `Secret` credentials, but not clients' operational data.
 
-- **Build:** define sources, staging, transformations and warehouse models in a consistent, reviewable and repeatable way.
-- **Deploy:** move changes across environments (dev, test, production) predictably, with versioned artifacts and no manual drift.
-- **Maintain:** keep the warehouse healthy over time through monitoring, data quality checks, schema change handling, documentation and lineage.
+The intended client topology is three warehouse databases (one per environment) and one common Landing database; the registry can be incomplete while it is being configured. For a source table, `COMMON` resolves to a schema and table in that common database; `ENVIRONMENT` resolves to the `Landing` schema in each environment's warehouse. These are metadata-based destinations: Maryam does not populate them.
 
-The exact shape of each area (CLI, libraries, templates, project scaffolding, or a mix) is still to be decided and will be documented here as it firms up.
-
-## Principles
-
-- **Condensed experience.** The project distils more than 25 years of hands-on data work: the patterns that held up, and the mistakes worth not repeating.
-- **Boring where it matters.** Warehouses should be reliable, auditable and easy to reason about. Cleverness is reserved for places where it pays off.
-- **Everything as code.** Definitions, deployments and checks live in version control and can be reviewed like any other change.
-- **Source-agnostic by design.** SQL Server is the center of gravity, but no source should be a special case in the core model.
-- **Built for teams.** The tool should help colleagues work on the same project consistently, and make onboarding straightforward.
-
-## How it is developed
-
-Maryam is developed **mostly with AI assistance**, guided by the author's long experience in data engineering. The human role is to set direction, define the standards and review the result. Contributions and generated code are held to the same bar: they must be understandable, tested and consistent with the principles above.
-
-### Spec-driven development with OpenSpec
-
-The project follows a **spec-driven workflow** using [OpenSpec](https://github.com/Fission-AI/OpenSpec). Changes start as written proposals and specs, and the AI implements them only after they have been reviewed and agreed.
-
-- `openspec/specs/` holds the current specifications: what the system does today.
-- `openspec/changes/` holds proposed changes, each with its proposal, design notes, spec deltas and task list. Completed changes are archived once merged into the specs.
-- `openspec/config.yaml` holds the project context and rules that guide every proposal.
-
-A typical change goes through these steps:
-
-1. Propose it with `/opsx:propose "your idea"` in Claude Code.
-2. Review and refine the generated proposal, specs and tasks.
-3. Implement the tasks.
-4. Archive the change, so the specs reflect the new behaviour.
-
-Because the specs are the source of truth, the repository documents what Maryam does and why, in a form that humans and AI assistants can both work from.
-
-## Roadmap
-
-| Milestone | Target |
-| --- | --- |
-| Project kickoff and README | December 2026 |
-| Architecture and scope decisions | To be defined |
-| First public release | **May 12th, 2027** |
-
-A more detailed roadmap will follow once the architecture is settled.
+The separate **warehouse-core** SQL project is deployed as the same dacpac to each warehouse. Its identity distinguishes the client and environment, while its `log` objects capture execution, step and error history for work run by other processes.
 
 ## Repository layout
 
 | Path | What it holds |
 | --- | --- |
-| `core/maryam-db/` | The **Maryam database** (SQL database project): all configuration and metadata, in the `cfg` schema (clients, servers, connections, environments, databases) and the `meta` schema (sources, tables, columns, where each table lands). Deployed once. |
-| `core/warehouse-core/` | The **warehouse core** (SQL database project): the warehouse identity and the logging objects. The same dacpac is deployed into every client warehouse. |
-| `web/backend/`, `web/frontend/` | The **web application**: a Node.js backend and an Astro frontend styled with Tailwind CSS, each in its own container. The backend has a health endpoint, sign-in with sessions, a user management script and the configuration API; the frontend has a login page and requires signing in before any other page, the home page shows whether the backend and the database are up, and pages manage the configuration records. Connections to SQL Server and PostgreSQL databases are created through a wizard and can be **tested** from the backend, before or after saving, with a password typed for each test and never stored. A saved SQL Server or PostgreSQL connection can also browse visible tables and explicitly synchronize selected definitions into warehouse metadata without deleting absent tables or columns. |
-| `docker-compose.yml`, `docker/`, `.env.example` | The Maryam database as a SQL Server 2025 container, with its deployment job and a disposable SQL Server for the tests, a PostgreSQL container to try connection tests against, plus the web backend and frontend. Settings go in `.env`, copied from `.env.example`. |
-| `tests/` | tSQLt tests for both projects, `Invoke-DbTests.ps1`, which builds, deploys to a disposable SQL Server and runs them, and `Test-DockerDatabase.ps1` and `Test-WebApplication.ps1`, which check the container setup. |
-| `docs/` | How to use what exists: [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md) and [warehouse core logging](docs/core-logging.md) [running the database in Docker](docs/running-locally.md) and [the web application](docs/web-application.md). |
-| `openspec/` | The specifications and the changes that drive development. |
+| `core/maryam-db/` | SQL database project for the central registry, source metadata, application users and sessions. |
+| `core/warehouse-core/` | SQL database project for warehouse identity and execution logging, deployed consistently to each client warehouse. |
+| `web/backend/` | TypeScript/Fastify API, SQL Server and PostgreSQL connection operations, authentication and command-line user management. |
+| `web/frontend/` | Astro/Tailwind web application, including sign-in and configuration pages. |
+| `docker-compose.yml`, `docker/`, `.env.example` | Local development stack, SQL project deployment/test tooling and environment-variable template. |
+| `tests/` | tSQLt suites for both SQL projects and scripts for running them and checking the Docker/web setup. |
+| `docs/` | Guidance for [clients and environments](docs/clients-and-environments.md), [warehouse metadata](docs/warehouse-metadata.md), [warehouse-core logging](docs/core-logging.md), [running locally](docs/running-locally.md) and [the web application](docs/web-application.md). |
+| `openspec/` | Current behavioral specifications and proposed changes used to guide development. |
 
-Maryam only **records metadata** about each client's servers and databases. Each client's databases are deployed on a server of their own, and each has a common Landing database (a shared copy of production data) plus a `Landing` schema in every environment's warehouse.
+## How it is developed
+
+Maryam is developed with AI assistance under human direction and review. The project uses [OpenSpec](https://github.com/Fission-AI/OpenSpec) to make proposed behavior and implementation tasks explicit:
+
+- `openspec/specs/` describes behavior that is part of the current specification.
+- `openspec/changes/` contains proposals, design notes, specification deltas and task lists for work in progress.
+- Completed changes are archived and their specifications synchronized with the current behavior.
+
+The usual flow is to propose a change, review its artifacts, implement the agreed tasks, then archive the completed change. Code and generated changes are expected to be understandable, tested and consistent with the specifications.
+
+## Roadmap
+
+The current milestone is to establish the registry, metadata model, web interface, warehouse logging foundation and repeatable local test setup. The broader build/deploy/maintain vision is still being shaped; additional milestones have not yet been committed. The first public release is targeted for **May 12th, 2027**.
 
 ## Getting started
 
 ### With Docker
 
-Requirements: Docker with Compose. The optional Windows local vault also requires Node.js 24 or later on the host. Copy `.env.example` to `.env`, set the SQL Server password and accept the SQL Server licence there, then:
+Requirements: Docker with Compose. Copy `.env.example` to `.env` and set its required values, including the SQL Server and application-user passwords, `ACCEPT_EULA=Y` after reading the SQL Server licence, and a 64-character hexadecimal `CONNECTION_CREDENTIAL_ENCRYPTION_KEY` for saved connection passwords. The web application and its required encryption key start with the database.
 
 ```powershell
-docker-compose up -d              # SQL Server 2025 with the Maryam database deployed (127.0.0.1:1433), the backend (127.0.0.1:3000) and the web page (http://127.0.0.1:4321)
-docker-compose run --rm tests     # the whole tSQLt suite, on a disposable SQL Server
+docker-compose up -d              # SQL Server, database deployment, backend and frontend
+docker-compose run --rm tests     # the whole tSQLt suite on a disposable SQL Server
 ```
 
-See [running the database in Docker](docs/running-locally.md) for the settings, how data is kept, and troubleshooting, and [the web application](docs/web-application.md) for the backend and frontend. To start only the database: `docker-compose up -d sqlserver deploy`.
+Open the web application at <http://127.0.0.1:4321>. See [running locally](docs/running-locally.md) for settings, data persistence and troubleshooting, and [the web application](docs/web-application.md) for its API and pages. The optional PostgreSQL test target is started separately; it is not part of the default stack.
 
-The web application requires a session for every page and backend route except the login page and `/health`. Create an account with:
+Create a sign-in account with:
 
 ```powershell
 docker-compose exec backend npm run user -- create alice
 ```
 
-It asks for the password twice without echoing it; see [the web application](docs/web-application.md#managing-accounts-from-the-command-line) for the other commands (`passwd`, `enable`, `disable`) and the piped form used by scripts.
+The command asks for the password twice without echoing it. See [managing accounts](docs/web-application.md#managing-accounts-from-the-command-line) for other commands.
 
 ### With LocalDB (Windows)
 
 Requirements: the .NET SDK, `sqlpackage`, `sqlcmd`, PowerShell 7 and SQL Server LocalDB (or another disposable SQL Server instance).
 
-Build both SQL projects and run all the tests:
+Build both SQL projects and run their tests:
 
 ```powershell
 ./tests/Invoke-DbTests.ps1
 ```
 
-The script uses a dedicated LocalDB instance named `MaryamTests`, because the test framework needs instance-level settings that must not touch a real server. Use `-Target maryam-db` or `-Target warehouse-core` to run one project, and `-Server` to use another instance. Deploying to client servers is not part of this version.
+The script uses a dedicated LocalDB instance named `MaryamTests`, so the test framework's instance-level settings do not touch a real server. Use `-Target maryam-db` or `-Target warehouse-core` to run one project, and `-Server` to use another instance.
 
 ## Contributing
 
-The project is at too early a stage to accept external contributions. This section will be updated as the structure and workflow take shape.
+The project is still in early development. Please discuss proposed contributions with the maintainers before starting substantial work.
 
 ## License
 
