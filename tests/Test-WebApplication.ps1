@@ -883,6 +883,10 @@ services:
         $review = Open-WizardReview @{ clientCode = $clientCode; connectionName = $connectionName; databaseEngine = 'SQL Server' } `
             @{ serverName = $serverName; port = ''; databaseName = $databaseName; requiresEncryption = 'true' } `
             @{ authenticationMethod = 'Secret'; loginName = 'reader' }
+        $saveButton = [regex]::Match($review.Body, '<button\b[^>]*value="save"[^>]*>')
+        Assert-True ($saveButton.Success -and $saveButton.Value -notmatch '\bformnovalidate') 'Saving a Secret connection should validate the required password in the browser.'
+        Assert-True ($review.Body -match '<input\b(?=[^>]*\bname="password")(?=[^>]*\brequired\b)[^>]*>') 'The Secret password field should be required before saving.'
+        Assert-True ($review.Body -match 'enter the password again before saving') 'The review step should explain that testing clears the password before save.'
         $missingCredential = Send-WizardStep $review 'save'
         Assert-FormError $missingCredential "Connection '$connectionName' needs an encrypted credential"
         $script:connectionPasswords += $secret
@@ -954,6 +958,9 @@ services:
         Assert-True ($tested.Body -match 'Microsoft SQL Server') 'The successful test should show the server version.'
         Assert-True ((Get-WizardStep $tested.Body) -eq 4) 'The test should stay on the review step.'
         Assert-PasswordFieldEmpty $tested.Body
+        $saveButton = [regex]::Match($tested.Body, '<button\b[^>]*value="save"[^>]*>')
+        Assert-True ($saveButton.Success -and $saveButton.Value -notmatch '\bformnovalidate') 'After testing a Secret connection, Save should require a newly entered password.'
+        Assert-True ($tested.Body -match 'enter the password again before saving') 'After testing, the review step should explain that the password must be entered again before saving.'
         $saved = Send-WizardStep $tested 'save' @{ password = $password }
         Assert-True ($saved.Status -eq 303 -and $saved.Location -match '^/connections/(\d+)$') "Saving after the test should open the connection, got $($saved.Status): $(Get-Alert $saved.Body)"
         $connectionId = $Matches[1]
