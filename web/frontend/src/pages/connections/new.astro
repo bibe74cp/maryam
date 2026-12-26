@@ -256,6 +256,7 @@ const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
               name="loginName"
               label="Login name"
               value={values.loginName}
+              required={values.authenticationMethod === 'Secret'}
               hint="Only for user and password (Secret): the user name the connection signs in with. It is not a secret."
             />
           </>
@@ -304,7 +305,8 @@ const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
                   <p class="text-sm text-muted">
                     The test connects from the Maryam backend and only reads the server version. Credentials are sent
                     only with this test or the save request and are never carried to another step or filled back in.
-                    Saving a Secret connection stores its password encrypted; testing alone does not save it.
+                    If you test first, enter the password again before saving. Saving a Secret connection stores its
+                    password encrypted; testing alone does not save it.
                   </p>
                   {credentialFields.includes('domain') && (
                     <TextField name="domain" label="Domain" autocomplete="off" required />
@@ -347,7 +349,13 @@ const buttonLink = 'text-sm font-medium text-body underline underline-offset-2';
             </button>
           )}
           {step === 4 && (
-            <button type="submit" name="action" value="save" formnovalidate class={buttonPrimary}>
+            <button
+              type="submit"
+              name="action"
+              value="save"
+              formnovalidate={values.authenticationMethod === 'Integrated'}
+              class={buttonPrimary}
+            >
               Save connection
             </button>
           )}
