@@ -69,10 +69,16 @@ export interface TestCredentialFields {
 
 export type LandingScope = 'COMMON' | 'ENVIRONMENT';
 
+export interface ConnectionSourceColumn {
+  columnName: string;
+  isSynchronized: boolean;
+}
+
 export interface ConnectionSourceTable {
   schemaName: string;
   tableName: string;
   landingScope: LandingScope;
+  columns: ConnectionSourceColumn[];
 }
 
 export interface ConnectionSourceRecord {
@@ -108,7 +114,15 @@ export interface SchemaSyncRequest extends TestCredentialFields {
   databaseName: string;
   sourceId?: number;
   newSourceName?: string;
-  tables: ConnectionSourceTable[];
+  tables: Array<ConnectionSourceTableIdentity & {
+    landingScope: LandingScope;
+    synchronizedColumnNames: string[];
+  }>;
+}
+
+export interface ConnectionSourceTableIdentity {
+  schemaName: string;
+  tableName: string;
 }
 
 export interface SchemaSyncResult {

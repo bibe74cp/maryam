@@ -5,6 +5,12 @@ export interface ConnectionSourceTable {
   schemaName: string;
   tableName: string;
   landingScope: string;
+  columns: ConnectionSourceColumn[];
+}
+
+export interface ConnectionSourceColumn {
+  columnName: string;
+  isSynchronized: boolean;
 }
 
 export interface ConnectionSourceRecord {
@@ -16,7 +22,11 @@ export interface ConnectionSourceRecord {
 }
 
 export interface SyncSelectedTable extends ConnectionSourceTable {
-  columns: DiscoveredColumn[];
+  columns: SyncDiscoveredColumn[];
+}
+
+export interface SyncDiscoveredColumn extends DiscoveredColumn {
+  isSynchronized: boolean;
 }
 
 export interface SyncSourceTablesInput {

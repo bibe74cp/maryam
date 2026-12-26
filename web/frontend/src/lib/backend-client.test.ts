@@ -223,7 +223,12 @@ test('schema source, discovery and sync methods forward session and request data
     connectionFingerprint: 'fingerprint',
     databaseName: 'CRM',
     sourceId: 12,
-    tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'ENVIRONMENT' as const }],
+    tables: [{
+      schemaName: 'sales',
+      tableName: 'Orders',
+      landingScope: 'ENVIRONMENT' as const,
+      synchronizedColumnNames: ['OrderId'],
+    }],
     ...credentials,
   };
 
@@ -263,7 +268,12 @@ test('schema discovery and synchronization requests use bounded extended timeout
       connectionFingerprint: 'fingerprint',
       databaseName: 'CRM',
       newSourceName: 'CRM Source',
-      tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' }],
+      tables: [{
+        schemaName: 'sales',
+        tableName: 'Orders',
+        landingScope: 'COMMON',
+        synchronizedColumnNames: [],
+      }],
       password: 'secret',
     });
   } finally {

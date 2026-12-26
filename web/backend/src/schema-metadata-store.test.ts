@@ -63,9 +63,10 @@ function fakePool(
 
 test('compatible source listing is bound to the requested connection and groups its registered tables', async () => {
   const { pool, requests } = fakePool([
-    { SourceId: 12, SourceName: 'CRM', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: 'archive', TableName: 'Orders', LandingScope: 'ENVIRONMENT' },
-    { SourceId: 12, SourceName: 'CRM', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: 'sales', TableName: 'Orders', LandingScope: 'COMMON' },
-    { SourceId: 13, SourceName: 'ERP', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: null, TableName: null, LandingScope: null },
+    { SourceId: 12, SourceName: 'CRM', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: 'archive', TableName: 'Orders', LandingScope: 'ENVIRONMENT', ColumnName: 'OrderId', IsSynchronized: true },
+    { SourceId: 12, SourceName: 'CRM', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: 'archive', TableName: 'Orders', LandingScope: 'ENVIRONMENT', ColumnName: 'Amount', IsSynchronized: false },
+    { SourceId: 12, SourceName: 'CRM', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: 'sales', TableName: 'Orders', LandingScope: 'COMMON', ColumnName: null, IsSynchronized: null },
+    { SourceId: 13, SourceName: 'ERP', SourceType: 'SQL Server', ConnectionId: 7, SchemaName: null, TableName: null, LandingScope: null, ColumnName: null, IsSynchronized: null },
   ]);
   const store = createSqlSchemaMetadataStore(pool);
 
@@ -78,8 +79,16 @@ test('compatible source listing is bound to the requested connection and groups 
       sourceType: 'SQL Server',
       connectionId: 7,
       tables: [
-        { schemaName: 'archive', tableName: 'Orders', landingScope: 'ENVIRONMENT' },
-        { schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' },
+        {
+          schemaName: 'archive',
+          tableName: 'Orders',
+          landingScope: 'ENVIRONMENT',
+          columns: [
+            { columnName: 'OrderId', isSynchronized: true },
+            { columnName: 'Amount', isSynchronized: false },
+          ],
+        },
+        { schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON', columns: [] },
       ],
     },
     { sourceId: 13, sourceName: 'ERP', sourceType: 'SQL Server', connectionId: 7, tables: [] },
@@ -147,6 +156,7 @@ test('table synchronization binds the saved connection, complete discovered payl
             isNullable: false,
             ordinalPosition: 1,
             isPrimaryKey: true,
+            isSynchronized: true,
           },
           {
             columnName: 'Amount',
@@ -154,6 +164,7 @@ test('table synchronization binds the saved connection, complete discovered payl
             isNullable: true,
             ordinalPosition: 3,
             isPrimaryKey: false,
+            isSynchronized: false,
           },
         ],
       },

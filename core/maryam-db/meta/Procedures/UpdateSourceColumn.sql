@@ -8,7 +8,8 @@ CREATE PROCEDURE [meta].[UpdateSourceColumn]
     @DataType        NVARCHAR (128) = NULL,
     @IsNullable      BIT = NULL,
     @OrdinalPosition INT = NULL,
-    @IsKey           BIT = NULL
+    @IsKey           BIT = NULL,
+    @IsSynchronized  BIT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -36,7 +37,8 @@ BEGIN
         SET [DataType] = ISNULL(@DataType, [DataType]),
             [IsNullable] = ISNULL(@IsNullable, [IsNullable]),
             [OrdinalPosition] = ISNULL(@OrdinalPosition, [OrdinalPosition]),
-            [IsKey] = ISNULL(@IsKey, [IsKey])
+            [IsKey] = ISNULL(@IsKey, [IsKey]),
+            [IsSynchronized] = ISNULL(@IsSynchronized, [IsSynchronized])
         WHERE [SourceColumnId] = @SourceColumnId;
     END TRY
     BEGIN CATCH

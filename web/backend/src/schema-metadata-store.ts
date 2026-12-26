@@ -22,10 +22,12 @@ export type SchemaMetadataPool = () => Promise<SchemaMetadataConnection>;
 
 const SOURCE_COLUMNS = `
 SELECT s.[SourceId], s.[SourceName], s.[SourceType], s.[ConnectionId],
-       t.[SchemaName], t.[TableName], t.[LandingScope]
+       t.[SchemaName], t.[TableName], t.[LandingScope],
+       c.[ColumnName], c.[IsSynchronized]
 FROM [meta].[Source] AS s
 JOIN [cfg].[Connection] AS cn ON cn.[ConnectionId] = s.[ConnectionId] AND cn.[ClientId] = s.[ClientId]
 LEFT JOIN [meta].[SourceTable] AS t ON t.[SourceId] = s.[SourceId]
+LEFT JOIN [meta].[SourceColumn] AS c ON c.[SourceTableId] = t.[SourceTableId]
 WHERE s.[ConnectionId] = @ConnectionId
   AND s.[SourceType] = cn.[DatabaseEngine]
 ORDER BY s.[SourceName], t.[SchemaName], t.[TableName]`;
@@ -51,8 +53,17 @@ function nullableStringField(row: Record<string, unknown>, field: string): strin
   return value;
 }
 
+function nullableBitField(row: Record<string, unknown>, field: string): boolean | null {
+  const value = row[field];
+  if (value === null) return null;
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
+  throw new Error(`Schema metadata query returned an invalid ${field}.`);
+}
+
 function mapSources(rows: Array<Record<string, unknown>>): ConnectionSourceRecord[] {
   const sources = new Map<number, ConnectionSourceRecord>();
+  const tables = new Map<number, Map<string, ConnectionSourceTable>>();
   for (const row of rows) {
     const sourceId = integerField(row, 'SourceId', 1);
     let source = sources.get(sourceId);
@@ -65,18 +76,34 @@ function mapSources(rows: Array<Record<string, unknown>>): ConnectionSourceRecor
         tables: [],
       };
       sources.set(sourceId, source);
+      tables.set(sourceId, new Map());
     }
     const schemaName = nullableStringField(row, 'SchemaName');
     const tableName = nullableStringField(row, 'TableName');
     const landingScope = nullableStringField(row, 'LandingScope');
+    const columnName = nullableStringField(row, 'ColumnName');
+    const isSynchronized = nullableBitField(row, 'IsSynchronized');
     if (schemaName !== null && tableName !== null && landingScope !== null) {
-      const table: ConnectionSourceTable = {
-        schemaName,
-        tableName,
-        landingScope,
-      };
-      source.tables.push(table);
-    } else if (schemaName !== null || tableName !== null || landingScope !== null) {
+      const sourceTables = tables.get(sourceId);
+      if (!sourceTables) throw new Error('Schema metadata query returned a source without a table map.');
+      const key = JSON.stringify([schemaName, tableName]);
+      let table = sourceTables.get(key);
+      if (!table) {
+        table = { schemaName, tableName, landingScope, columns: [] };
+        sourceTables.set(key, table);
+        source.tables.push(table);
+      } else if (table.landingScope !== landingScope) {
+        throw new Error('Schema metadata query returned conflicting source table scopes.');
+      }
+      if (columnName !== null && isSynchronized !== null) {
+        table.columns.push({ columnName, isSynchronized });
+      } else if (columnName !== null || isSynchronized !== null) {
+        throw new Error('Schema metadata query returned an incomplete source column.');
+      }
+    } else if (
+      schemaName !== null || tableName !== null || landingScope !== null ||
+      columnName !== null || isSynchronized !== null
+    ) {
       throw new Error('Schema metadata query returned an incomplete source table.');
     }
   }

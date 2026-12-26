@@ -95,6 +95,38 @@ export function schemaTableScopeFieldName(schemaName: string, tableName: string)
   return `landingScope:${schemaTableIdentity(schemaName, tableName)}`;
 }
 
+export function schemaTableSynchronizedColumnFieldName(schemaName: string, tableName: string): string {
+  return `synchronizedColumn:${schemaTableIdentity(schemaName, tableName)}`;
+}
+
+export function synchronizedColumnNamesForSchemaTable(
+  discoveredTable: DiscoveredTable,
+  source: Pick<ConnectionSourceRecord, 'tables'> | undefined,
+): Set<string> {
+  const registeredTable = source?.tables.find(
+    (table) => table.schemaName === discoveredTable.schemaName && table.tableName === discoveredTable.tableName,
+  );
+  const savedColumns = new Map(registeredTable?.columns.map((column) => [column.columnName, column.isSynchronized]));
+  return new Set(
+    discoveredTable.columns
+      .filter((column) => column.isPrimaryKey || (savedColumns.get(column.columnName) ?? false))
+      .map((column) => column.columnName),
+  );
+}
+
+export function parseSelectedSynchronizedColumnNames(
+  values: readonly FormDataEntryValue[],
+  discoveredTable: DiscoveredTable,
+): string[] | undefined {
+  const discovered = new Set(discoveredTable.columns.map((column) => column.columnName));
+  const selected = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string' || !discovered.has(value) || selected.has(value)) return undefined;
+    selected.add(value);
+  }
+  return [...selected];
+}
+
 export function landingScopeForSchemaTable(
   schemaName: string,
   tableName: string,

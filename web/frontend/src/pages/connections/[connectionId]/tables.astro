@@ -23,10 +23,13 @@ import {
   landingScopeForSelection,
   landingScopeForSchemaTable,
   parseSchemaDiscoveryState,
+  parseSelectedSynchronizedColumnNames,
   parseSelectedSchemaTables,
   schemaTableIdentity,
   schemaTableScopeFieldName,
+  schemaTableSynchronizedColumnFieldName,
   selectedSchemaTablesForSource,
+  synchronizedColumnNamesForSchemaTable,
   supportsSchemaDiscoveryAuthentication,
 } from '../../../lib/schema-browser.ts';
 
@@ -42,6 +45,7 @@ let selectedSourceId = '';
 let newSourceName = '';
 let selectedTableKeys = new Set<string>();
 let selectedScopes = new Map<string, LandingScope>();
+let selectedSynchronizedColumnNames = new Map<string, Set<string>>();
 let selectionWasSubmitted = false;
 let syncResult: SchemaSyncResult | undefined;
 let browseAgain = false;
@@ -90,6 +94,28 @@ if (record && Astro.request.method === 'POST') {
           selectedTables.map((table) => schemaTableIdentity(table.schemaName, table.tableName)),
         );
         for (const table of selectedTables) {
+          const discoveredTable = discovery.tables.find(
+            (candidate) => candidate.schemaName === table.schemaName && candidate.tableName === table.tableName,
+          );
+          if (!discoveredTable) {
+            error = `Synchronization choices for ${table.schemaName}.${table.tableName} are invalid. Browse tables again before synchronizing.`;
+            break;
+          }
+          const names = parseSelectedSynchronizedColumnNames(
+            form.getAll(schemaTableSynchronizedColumnFieldName(table.schemaName, table.tableName)),
+            discoveredTable,
+          );
+          if (!names) {
+            error = `Synchronization choices for ${table.schemaName}.${table.tableName} are invalid. Browse tables again before synchronizing.`;
+            break;
+          }
+          selectedSynchronizedColumnNames.set(
+            schemaTableIdentity(table.schemaName, table.tableName),
+            new Set(names),
+          );
+        }
+        for (const table of selectedTables) {
+          if (error) break;
           const rawScope = fieldText(form, schemaTableScopeFieldName(table.schemaName, table.tableName));
           if (rawScope !== 'COMMON' && rawScope !== 'ENVIRONMENT') {
             error = `Landing scope for ${table.schemaName}.${table.tableName} is invalid. Choose COMMON or ENVIRONMENT.`;
@@ -117,6 +143,9 @@ if (record && Astro.request.method === 'POST') {
               tables: selectedTables.map((table) => ({
                 ...table,
                 landingScope: selectedScopes.get(schemaTableIdentity(table.schemaName, table.tableName)) ?? 'COMMON',
+                synchronizedColumnNames: [
+                  ...(selectedSynchronizedColumnNames.get(schemaTableIdentity(table.schemaName, table.tableName)) ?? []),
+                ],
               })),
               ...credential,
               ...(sourceId === undefined ? { newSourceName: trimmedSourceName } : { sourceId }),
@@ -316,6 +345,10 @@ if (discovery && selectedSourceId !== '') {
                               {schemaTables.map((table, index) => {
                                 const identity = schemaTableIdentity(table.schemaName, table.tableName);
                                 const checkboxId = `schema-table-${schemaIndex}-${index}`;
+                                const savedOrDefaultSelection = synchronizedColumnNamesForSchemaTable(
+                                  table,
+                                  currentSource,
+                                );
                                 const scopeState = landingScopeForSelection(
                                   table.schemaName,
                                   table.tableName,
@@ -383,18 +416,48 @@ if (discovery && selectedSourceId !== '') {
                                                   <th scope="col" class="py-2 pr-4">Nullable</th>
                                                   <th scope="col" class="py-2 pr-4">Ordinal</th>
                                                   <th scope="col" class="py-2">Primary key</th>
+                                                  <th scope="col" class="py-2">Synchronize</th>
                                                 </tr>
                                               </thead>
                                               <tbody>
-                                                {table.columns.map((column) => (
+                                                {table.columns.map((column, columnIndex) => {
+                                                  const selectedNames = selectedSynchronizedColumnNames.get(identity);
+                                                  const checked = column.isPrimaryKey || (
+                                                    selectedNames !== undefined
+                                                      ? selectedNames.has(column.columnName)
+                                                      : savedOrDefaultSelection.has(column.columnName)
+                                                  );
+                                                  const columnCheckboxId = `sync-column-${schemaIndex}-${index}-${columnIndex}`;
+                                                  return (
                                                   <tr class="border-b border-edge last:border-0">
                                                     <td class="py-2 pr-4">{column.columnName}</td>
                                                     <td class="py-2 pr-4">{column.dataType}</td>
                                                     <td class="py-2 pr-4">{column.isNullable ? 'Yes' : 'No'}</td>
                                                     <td class="py-2 pr-4">{column.ordinalPosition}</td>
                                                     <td class="py-2">{column.isPrimaryKey ? 'Yes' : 'No'}</td>
+                                                    <td class="py-2">
+                                                      <input
+                                                        id={columnCheckboxId}
+                                                        type="checkbox"
+                                                        name={schemaTableSynchronizedColumnFieldName(table.schemaName, table.tableName)}
+                                                        value={column.columnName}
+                                                        checked={checked}
+                                                        disabled={column.isPrimaryKey}
+                                                        data-column-checkbox
+                                                        data-schema-name={table.schemaName}
+                                                        data-table-name={table.tableName}
+                                                        data-column-name={column.columnName}
+                                                        data-primary-key={column.isPrimaryKey}
+                                                        class="h-4 w-4 rounded border-edge text-brand focus:ring-brand disabled:opacity-70"
+                                                      />
+                                                      <label for={columnCheckboxId} class="sr-only">
+                                                        Synchronize {column.columnName}
+                                                        {column.isPrimaryKey ? ' (required primary key)' : ''}
+                                                      </label>
+                                                    </td>
                                                   </tr>
-                                                ))}
+                                                  );
+                                                })}
                                               </tbody>
                                             </table>
                                           </div>
@@ -413,7 +476,8 @@ if (discovery && selectedSourceId !== '') {
                       <p class="text-sm text-muted">
                         Save / Sync re-reads checked tables using the saved encrypted password when available or
                         credentials below. A supplied password is retained only if synchronization succeeds.
-                        Unchecked or absent metadata is retained; nothing is deleted.
+                        Every discovered column is stored; checked columns are synchronized and primary-key columns
+                        are always synchronized. Unchecked or absent tables are retained; nothing is deleted.
                       </p>
                       {credentialFields.includes('domain') && <TextField name="domain" label="Domain" autocomplete="off" required />}
                       {credentialFields.includes('windowsUserName') && (
@@ -443,7 +507,11 @@ if (discovery && selectedSourceId !== '') {
 </AppLayout>
 
 <script>
-  import { schemaTableIdentity, selectedSchemaTablesForSource } from '../../../lib/schema-browser.ts';
+  import {
+    schemaTableIdentity,
+    selectedSchemaTablesForSource,
+    synchronizedColumnNamesForSchemaTable,
+  } from '../../../lib/schema-browser.ts';
 
   const form = document.querySelector<HTMLFormElement>('[data-schema-sync-form]');
   const sourceSelector = form?.querySelector<HTMLSelectElement>('[data-source-selector]');
@@ -451,26 +519,59 @@ if (discovery && selectedSourceId !== '') {
   const newSourceName = form?.querySelector<HTMLInputElement>('[name="newSourceName"]');
   const syncButton = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
   const checkboxes = Array.from(form?.querySelectorAll<HTMLInputElement>('[data-table-checkbox]') ?? []);
+  const columnCheckboxes = Array.from(form?.querySelectorAll<HTMLInputElement>('[data-column-checkbox]') ?? []);
   const scopeSelectors = Array.from(form?.querySelectorAll<HTMLSelectElement>('[data-scope-selector]') ?? []);
   const discoveredTables = checkboxes.map((checkbox) => ({
     schemaName: checkbox.dataset.schemaName ?? '',
     tableName: checkbox.dataset.tableName ?? '',
-    columns: [],
+    columns: columnCheckboxes
+      .filter((column) => (
+        column.dataset.schemaName === checkbox.dataset.schemaName &&
+        column.dataset.tableName === checkbox.dataset.tableName
+      ))
+      .map((column, ordinalPosition) => ({
+        columnName: column.dataset.columnName ?? '',
+        dataType: '',
+        isNullable: false,
+        ordinalPosition: ordinalPosition + 1,
+        isPrimaryKey: column.dataset.primaryKey === 'true',
+      })),
   }));
 
   function resetSelection(): void {
     if (!sourceSelector) return;
     const selectedOption = sourceSelector.selectedOptions[0];
-    let sourceTables: Array<{ schemaName: string; tableName: string }> = [];
+    let sourceTables: Array<{
+      schemaName: string;
+      tableName: string;
+      landingScope: 'COMMON' | 'ENVIRONMENT';
+      columns: Array<{ columnName: string; isSynchronized: boolean }>;
+    }> = [];
     try {
       const parsed: unknown = JSON.parse(selectedOption?.dataset.tables ?? '[]');
       if (Array.isArray(parsed)) {
         sourceTables = parsed.filter(
-          (entry): entry is { schemaName: string; tableName: string } =>
+          (entry): entry is {
+            schemaName: string;
+            tableName: string;
+            landingScope: 'COMMON' | 'ENVIRONMENT';
+            columns: Array<{ columnName: string; isSynchronized: boolean }>;
+          } =>
             entry !== null &&
             typeof entry === 'object' &&
             typeof entry.schemaName === 'string' &&
-            typeof entry.tableName === 'string',
+            typeof entry.tableName === 'string' &&
+            (entry.landingScope === 'COMMON' || entry.landingScope === 'ENVIRONMENT') &&
+            Array.isArray(entry.columns) &&
+            entry.columns.every(
+              (column: unknown): column is { columnName: string; isSynchronized: boolean } =>
+                column !== null &&
+                typeof column === 'object' &&
+                'columnName' in column &&
+                'isSynchronized' in column &&
+                typeof column.columnName === 'string' &&
+                typeof column.isSynchronized === 'boolean',
+            ),
         );
       }
     } catch {
@@ -481,6 +582,19 @@ if (discovery && selectedSourceId !== '') {
       checkbox.checked = selection.has(
         schemaTableIdentity(checkbox.dataset.schemaName ?? '', checkbox.dataset.tableName ?? ''),
       );
+    }
+    const synchronizedByTable = new Map(
+      discoveredTables.map((table) => [
+        schemaTableIdentity(table.schemaName, table.tableName),
+        synchronizedColumnNamesForSchemaTable(table, { tables: sourceTables }),
+      ]),
+    );
+    for (const checkbox of columnCheckboxes) {
+      const identity = schemaTableIdentity(
+        checkbox.dataset.schemaName ?? '',
+        checkbox.dataset.tableName ?? '',
+      );
+      checkbox.checked = synchronizedByTable.get(identity)?.has(checkbox.dataset.columnName ?? '') ?? false;
     }
     updateSyncButton();
   }

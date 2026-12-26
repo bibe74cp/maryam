@@ -20,7 +20,12 @@ const compatibleSource: ConnectionSourceRecord = {
   sourceName: 'CRM',
   sourceType: 'SQL Server',
   connectionId: 3,
-  tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' }],
+  tables: [{
+    schemaName: 'sales',
+    tableName: 'Orders',
+    landingScope: 'COMMON',
+    columns: [{ columnName: 'OrderId', isSynchronized: true }],
+  }],
 };
 
 const discovered: SchemaDiscoveryOutcome = {
@@ -38,6 +43,20 @@ const discovered: SchemaDiscoveryOutcome = {
             isNullable: false,
             ordinalPosition: 1,
             isPrimaryKey: true,
+          },
+          {
+            columnName: 'Description',
+            dataType: 'varchar(100)',
+            isNullable: true,
+            ordinalPosition: 2,
+            isPrimaryKey: false,
+          },
+          {
+            columnName: 'Amount',
+            dataType: 'decimal(12,2)',
+            isNullable: true,
+            ordinalPosition: 3,
+            isPrimaryKey: false,
           },
         ],
       },
@@ -91,7 +110,12 @@ function validSyncBody(connection: ConnectionRecord, values: Record<string, unkn
     connectionFingerprint: connectionFingerprint(connection),
     databaseName: 'AcmeWarehouse',
     newSourceName: 'CRM new',
-    tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' }],
+    tables: [{
+      schemaName: 'sales',
+      tableName: 'Orders',
+      landingScope: 'COMMON',
+      synchronizedColumnNames: [],
+    }],
     ...values,
   };
 }
@@ -264,12 +288,14 @@ test('malformed, empty, duplicate and invalid-scope selections are rejected befo
     {
       name: 'duplicate identities',
       tables: [
-        { schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON' },
-        { schemaName: 'SALES', tableName: 'orders', landingScope: 'ENVIRONMENT' },
+        { schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON', synchronizedColumnNames: [] },
+        { schemaName: 'SALES', tableName: 'orders', landingScope: 'ENVIRONMENT', synchronizedColumnNames: [] },
       ],
     },
-    { name: 'invalid landing scope', tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'UNKNOWN' }] },
-    { name: 'malformed table identity', tables: [{ schemaName: '', tableName: 'Orders', landingScope: 'COMMON' }] },
+    { name: 'invalid landing scope', tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'UNKNOWN', synchronizedColumnNames: [] }] },
+    { name: 'malformed table identity', tables: [{ schemaName: '', tableName: 'Orders', landingScope: 'COMMON', synchronizedColumnNames: [] }] },
+    { name: 'malformed synchronized columns', tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON', synchronizedColumnNames: 'Id' }] },
+    { name: 'duplicate synchronized columns', tables: [{ schemaName: 'sales', tableName: 'Orders', landingScope: 'COMMON', synchronizedColumnNames: ['Id', 'Id'] }] },
   ];
 
   for (const selection of invalidSelections) {
@@ -457,6 +483,7 @@ test('synchronization uses fresh server-discovered columns, ignores submitted de
           schemaName: 'sales',
           tableName: 'Orders',
           landingScope: 'ENVIRONMENT',
+          synchronizedColumnNames: ['Description'],
           columns: [{ columnName: 'ForgedColumn', dataType: 'bad', isNullable: true, ordinalPosition: 200, isPrimaryKey: false }],
         },
       ],
@@ -474,7 +501,32 @@ test('synchronization uses fresh server-discovered columns, ignores submitted de
       schemaName: 'sales',
       tableName: 'Orders',
       landingScope: 'ENVIRONMENT',
-      columns: discovered.succeeded ? discovered.result.tables[0]?.columns : undefined,
+      columns: [
+        {
+          columnName: 'OrderId',
+          dataType: 'bigint',
+          isNullable: false,
+          ordinalPosition: 1,
+          isPrimaryKey: true,
+          isSynchronized: true,
+        },
+        {
+          columnName: 'Description',
+          dataType: 'varchar(100)',
+          isNullable: true,
+          ordinalPosition: 2,
+          isPrimaryKey: false,
+          isSynchronized: true,
+        },
+        {
+          columnName: 'Amount',
+          dataType: 'decimal(12,2)',
+          isNullable: true,
+          ordinalPosition: 3,
+          isPrimaryKey: false,
+          isSynchronized: false,
+        },
+      ],
     },
   ]);
   assert.ok(Buffer.isBuffer(metadata.calls.syncInputs[0]?.credentialCiphertext));
@@ -483,6 +535,34 @@ test('synchronization uses fresh server-discovered columns, ignores submitted de
   assert.equal(metadata.calls.syncInputs[0]?.tables[0]?.columns.some((column) => column.columnName === 'ForgedColumn'), false);
   assert.deepEqual(configuration.connections.get(3)?.lastTest, lastTest);
   assert.deepEqual(configuration.recordedTests, []);
+});
+
+test('synchronization rejects a selected column absent from fresh discovery', async () => {
+  const connection = seededStore().connections.get(3);
+  assert.ok(connection);
+  const metadata = fakeMetadataStore();
+  const { discoverer, calls } = fakeDiscoverer();
+  const app = appWith(seededStore(), { schemaMetadataStore: metadata.store, schemaDiscoverer: discoverer });
+
+  const response = await send(
+    app,
+    'POST',
+    '/api/connections/3/schema/sync',
+    validSyncBody(connection, {
+      tables: [{
+        schemaName: 'sales',
+        tableName: 'Orders',
+        landingScope: 'COMMON',
+        synchronizedColumnNames: ['ForgedColumn'],
+      }],
+    }),
+  );
+
+  assert.equal(response.statusCode, 400);
+  assert.equal(bodyOf(response).code, '51093');
+  assert.match(String(bodyOf(response).error), /is no longer visible/);
+  assert.equal(calls.length, 1);
+  assert.equal(metadata.calls.sync, 0);
 });
 
 test('atomic metadata conflicts are returned without changing the latest connection test result', async () => {
